@@ -33,6 +33,9 @@ import {
   WifiOff,
   ShieldCheck,
   MapPin,
+  ArrowRightLeft,
+  Sunrise,
+  Sunset,
 } from 'lucide-react';
 
 interface CockpitDashboardProps {
@@ -389,9 +392,9 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           onDeviceSubLayerChange={setDeviceSubLayer}
         />
 
-        {/* ===================== 左侧面板（3张卡片，无滚动条自适应分布） ===================== */}
+        {/* ===================== 左侧面板（4张卡片，无滚动条自适应分布） ===================== */}
         <aside
-          className={`absolute top-3 left-3 bottom-3 w-[308px] z-30 flex flex-col justify-between gap-2.5 overflow-hidden transition-all duration-300 ${
+          className={`absolute top-3 left-3 bottom-3 w-[308px] z-30 flex flex-col justify-between gap-2 overflow-hidden transition-all duration-300 ${
             showPanels
               ? 'translate-x-0 opacity-100'
               : '-translate-x-[340px] opacity-0 pointer-events-none'
@@ -401,22 +404,14 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           <CockpitCard
             title="今日鹿只定位总览"
             icon={<Radar className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
-            rightExtra={
-              <button
-                onClick={() => onNavigateToManagement('iot-other-devices')}
-                className="text-slate-400 hover:text-cyan-300 cursor-pointer"
-                title="通道识别时段配置"
-              >
-                <Settings className="w-3.5 h-3.5" />
-              </button>
-            }
+            className="!p-2.5"
           >
-            <div className="flex items-center gap-3 py-0.5">
+            <div className="flex items-center gap-3">
               {/* 左侧双圈高亮光环：绑定耳标总数 */}
               <div className="shrink-0 flex flex-col items-center">
-                <div className="relative w-[64px] h-[64px] rounded-full p-1 border border-cyan-400/30 flex items-center justify-center">
+                <div className="relative w-[58px] h-[58px] rounded-full p-0.5 border border-cyan-400/30 flex items-center justify-center">
                   <div className="w-full h-full rounded-full border-2 border-dashed border-cyan-400/75 bg-[#0c2640] flex flex-col items-center justify-center shadow-[0_0_16px_rgba(34,211,238,0.22)]">
-                    <span className="text-lg font-black font-mono tabular-nums text-cyan-200 leading-none">
+                    <span className="text-base font-black font-mono tabular-nums text-cyan-200 leading-none">
                       {herdStats.totalBoundTags}
                     </span>
                     <span className="text-[9px] text-cyan-300/90 mt-0.5">绑定耳标</span>
@@ -426,22 +421,22 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
 
               {/* 右侧两栏胶囊：在栏鹿只 / 离栏鹿只 */}
               <div className="flex-1 space-y-1.5">
-                <div className="px-3.5 py-1.5 rounded-full bg-[#0d253f] border border-cyan-500/35 flex items-center justify-between shadow-inner">
-                  <span className="text-xs text-slate-200 flex items-center gap-2">
+                <div className="px-3 py-1 rounded-full bg-[#0d253f] border border-cyan-500/35 flex items-center justify-between shadow-inner">
+                  <span className="text-xs text-slate-200 flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-cyan-400 shrink-0 shadow-[0_0_6px_#22d3ee]" />
                     在栏鹿只
                   </span>
-                  <span className="text-base font-black font-mono tabular-nums text-cyan-300">
+                  <span className="text-sm font-black font-mono tabular-nums text-cyan-300">
                     {herdStats.inHouseCount}
                   </span>
                 </div>
 
-                <div className="px-3.5 py-1.5 rounded-full bg-[#0d253f] border border-amber-500/35 flex items-center justify-between shadow-inner">
-                  <span className="text-xs text-slate-200 flex items-center gap-2">
+                <div className="px-3 py-1 rounded-full bg-[#0d253f] border border-amber-500/35 flex items-center justify-between shadow-inner">
+                  <span className="text-xs text-slate-200 flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0 shadow-[0_0_6px_#fbbf24]" />
                     离栏鹿只
                   </span>
-                  <span className="text-base font-black font-mono tabular-nums text-amber-300">
+                  <span className="text-sm font-black font-mono tabular-nums text-amber-300">
                     {herdStats.outOfPenCount}
                   </span>
                 </div>
@@ -449,13 +444,89 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
             </div>
           </CockpitCard>
 
-          {/* 2. 实时鹿舍分布（4栋鹿舍 + 统一为1条“后山围牧区域”，无滚动条） */}
+          {/* 2. 今日外出与回栏统计（通道识别：上午时段外出 / 傍晚时段回栏去重数据） */}
+          <CockpitCard
+            title="今日外出与回栏统计"
+            icon={<ArrowRightLeft className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
+            rightExtra={
+              <button
+                onClick={() => onNavigateToManagement('iot-other-devices')}
+                className="text-slate-400 hover:text-cyan-300 cursor-pointer"
+                title="配置上午与傍晚统计时段"
+              >
+                <Settings className="w-3.5 h-3.5" />
+              </button>
+            }
+            className="!p-2.5"
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setFocusRequest({
+                    x: 46,
+                    y: 26.5,
+                    nonce: Date.now(),
+                  })
+                }
+                className="text-left px-2.5 py-2 rounded-lg bg-[#0d253f] hover:bg-[#123152] border border-amber-400/35 hover:border-amber-400/70 transition-colors cursor-pointer"
+                title="点击聚焦主走道通道识别区"
+              >
+                <div className="flex items-center justify-between text-[11px] text-amber-200">
+                  <span className="flex items-center gap-1 font-medium">
+                    <Sunrise className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    今日外出
+                  </span>
+                </div>
+                <div className="mt-1 flex items-baseline gap-1 font-mono">
+                  <span className="text-xl font-black text-amber-300 tabular-nums leading-none">
+                    {passageStats.morningUniqueCount}
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-sans">头</span>
+                </div>
+                <div className="mt-1 text-[10px] font-mono text-slate-400 tabular-nums">
+                  上午 {passageConfig.morningStart}-{passageConfig.morningEnd}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setFocusRequest({
+                    x: 46,
+                    y: 26.5,
+                    nonce: Date.now(),
+                  })
+                }
+                className="text-left px-2.5 py-2 rounded-lg bg-[#0d253f] hover:bg-[#123152] border border-emerald-400/35 hover:border-emerald-400/70 transition-colors cursor-pointer"
+                title="点击聚焦主走道通道识别区"
+              >
+                <div className="flex items-center justify-between text-[11px] text-emerald-200">
+                  <span className="flex items-center gap-1 font-medium">
+                    <Sunset className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    今日回栏
+                  </span>
+                </div>
+                <div className="mt-1 flex items-baseline gap-1 font-mono">
+                  <span className="text-xl font-black text-emerald-300 tabular-nums leading-none">
+                    {passageStats.eveningUniqueCount}
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-sans">头</span>
+                </div>
+                <div className="mt-1 text-[10px] font-mono text-slate-400 tabular-nums">
+                  傍晚 {passageConfig.eveningStart}-{passageConfig.eveningEnd}
+                </div>
+              </button>
+            </div>
+          </CockpitCard>
+
+          {/* 3. 实时鹿舍分布（4栋鹿舍 + 统一为1条“后山围牧区域”，无滚动条） */}
           <CockpitCard
             title="实时鹿舍分布"
             icon={<Building2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
-            className="flex-1 flex flex-col min-h-0"
+            className="flex-1 flex flex-col min-h-0 !p-2.5"
           >
-            <div className="flex-1 flex flex-col justify-between gap-1.5 overflow-hidden">
+            <div className="flex-1 flex flex-col justify-between gap-1 overflow-hidden">
               {houseStations.map((bs) => {
                 const cap = bs.capacity || 60;
                 const pct = Math.min(100, Math.round((bs.perceivedCount / cap) * 100));
@@ -537,25 +608,26 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
             </div>
           </CockpitCard>
 
-          {/* 3. 鹿种品种统计 */}
+          {/* 4. 鹿种品种统计 */}
           <CockpitCard
             title="鹿种品种统计"
             icon={<PieChart className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+            className="!p-2.5"
           >
-            <div className="flex items-center gap-4 py-1">
+            <div className="flex items-center gap-3.5 py-0.5">
               <div
-                className="relative w-20 h-20 rounded-full shrink-0 flex items-center justify-center shadow-[0_0_16px_rgba(34,211,238,0.12)]"
+                className="relative w-16 h-16 rounded-full shrink-0 flex items-center justify-center shadow-[0_0_16px_rgba(34,211,238,0.12)]"
                 style={{ background: breedConicGradient }}
               >
-                <div className="w-13 h-13 rounded-full bg-[#0a1b2e] flex flex-col items-center justify-center">
-                  <span className="text-base font-black font-mono tabular-nums text-white leading-none">
+                <div className="w-11 h-11 rounded-full bg-[#0a1b2e] flex flex-col items-center justify-center">
+                  <span className="text-sm font-black font-mono tabular-nums text-white leading-none">
                     {breedStats.total}
                   </span>
-                  <span className="text-[9px] text-slate-400 mt-0.5">总存栏</span>
+                  <span className="text-[8px] text-slate-400 mt-0.5">总存栏</span>
                 </div>
               </div>
 
-              <div className="flex-1 space-y-2 text-xs">
+              <div className="flex-1 space-y-1.5 text-xs">
                 {breedStats.items.map((item) => (
                   <div
                     key={item.label}

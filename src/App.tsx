@@ -100,9 +100,15 @@ export default function App() {
       else if (menuKey === 'iot-video-devices') setDeviceManagerTab('video');
       else if (menuKey === 'iot-other-devices') setDeviceManagerTab('passage_reader');
       else setDeviceManagerTab('base_station');
+    } else if (menuKey === 'iot-tag-data' || menuKey === 'iot-pda-data') {
+      setCurrentTopNav('iot-devices');
+      setCurrentSubNav('iot-ear-tags');
     } else if (menuKey.includes('-data')) {
-      setCurrentTopNav('iot-data');
-      setCurrentSubNav(menuKey);
+      setCurrentTopNav('iot-devices');
+      setCurrentSubNav('iot-device-manage');
+      if (menuKey === 'iot-env-data') setDeviceManagerTab('env');
+      else if (menuKey === 'iot-video-data') setDeviceManagerTab('video');
+      else setDeviceManagerTab('passage_reader');
     } else if (menuKey.startsWith('alarm')) {
       setCurrentTopNav('alarm');
       setCurrentSubNav(menuKey);
@@ -510,7 +516,6 @@ export default function App() {
   const isManagementSection =
     currentTopNav === 'basic' ||
     currentTopNav === 'iot-devices' ||
-    currentTopNav === 'iot-data' ||
     currentTopNav === 'alarm';
 
   const handleUnifiedNavigate = (topKey: TopNavKey, subKey?: string) => {
@@ -526,8 +531,6 @@ export default function App() {
         currentSubNav !== 'iot-ear-tags'
       ) {
         setCurrentSubNav('iot-device-manage');
-      } else if (topKey === 'iot-data' && !currentSubNav.includes('-data')) {
-        setCurrentSubNav('iot-other-data');
       } else if (topKey === 'alarm' && !currentSubNav.startsWith('alarm')) {
         setCurrentSubNav('alarm-rules');
       }
@@ -627,7 +630,7 @@ export default function App() {
                   handleUnifiedNavigate('basic', 'basic-transfer');
                 }}
                 onUpdateDeerFromPda={handleUpdateDeerFromPda}
-                onGoToPdaLogs={() => handleUnifiedNavigate('iot-data', 'iot-pda-data')}
+                onGoToPdaLogs={() => handleUnifiedNavigate('iot-devices', 'iot-ear-tags')}
                 onGoToDeerArchive={() => handleUnifiedNavigate('basic', 'basic-entry')}
               />
             </div>

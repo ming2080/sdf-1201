@@ -3,7 +3,6 @@ import {
   LayoutDashboard,
   Database,
   Cpu,
-  Activity,
   Bell,
   Smartphone,
   GitFork,
@@ -57,7 +56,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     'basic': true,
     'iot-devices': true,
-    'iot-data': true,
     'alarms': true,
   });
 
@@ -91,18 +89,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { key: 'iot-pda-devices', name: 'PDA手持终端', icon: Smartphone },
         { key: 'iot-tag-devices', name: '测温计步耳标', icon: Tag },
         { key: 'iot-other-devices', name: '网关与门禁', icon: Radio },
-      ],
-    },
-    {
-      key: 'iot-data',
-      name: '物联数据管理',
-      icon: Activity,
-      children: [
-        { key: 'iot-env-data', name: '环境时序数据', icon: Radio },
-        { key: 'iot-video-data', name: '视频流与识别', icon: Video },
-        { key: 'iot-pda-data', name: 'PDA巡检记录', icon: Smartphone },
-        { key: 'iot-tag-data', name: '耳标体温与计步', icon: Tag },
-        { key: 'iot-other-data', name: '门禁盘点数据', icon: Radio },
       ],
     },
     {

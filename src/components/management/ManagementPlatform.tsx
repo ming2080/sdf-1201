@@ -17,10 +17,9 @@ import {
 import { BasicInfoManager } from './BasicInfoManager';
 import { IotDeviceManager, DeviceManagerTabKey } from './IotDeviceManager';
 import { EarTagManager } from './EarTagManager';
-import { IotDataManager } from './IotDataManager';
 import { AlarmManager } from './AlarmManager';
 
-export type ManagementTopNavKey = 'basic' | 'iot-devices' | 'iot-data' | 'alarm';
+export type ManagementTopNavKey = 'basic' | 'iot-devices' | 'alarm';
 
 interface ManagementPlatformProps {
   activeTopNav: ManagementTopNavKey;
@@ -128,6 +127,8 @@ export const ManagementPlatform: React.FC<ManagementPlatformProps> = ({
           devices={devices}
           deers={deers}
           houses={houses}
+          tagSensorData={sensorData.tag}
+          pdaModifications={pdaModifications}
           onSaveDevice={onSaveDevice}
           onDeleteDevice={onDeleteDevice}
           onSelectDeer={onSelectDeer}
@@ -145,6 +146,7 @@ export const ManagementPlatform: React.FC<ManagementPlatformProps> = ({
           passageConfig={passageConfig}
           passageLogs={passageLogs}
           baseStations={baseStations}
+          sensorData={sensorData}
           onSaveBaseStation={onSaveBaseStation}
           onDeleteBaseStation={onDeleteBaseStation}
           onSaveDevice={onSaveDevice}
@@ -155,29 +157,6 @@ export const ManagementPlatform: React.FC<ManagementPlatformProps> = ({
           onUpdatePassageConfig={onUpdatePassageConfig}
           onSimulatePassageRead={onSimulatePassageRead}
           onGoToCockpit={onGoToCockpit}
-        />
-      )}
-
-      {activeTopNav === 'iot-data' && (
-        <IotDataManager
-          subTab={
-            activeSubMenu === 'iot-video-data'
-              ? 'video'
-              : activeSubMenu === 'iot-pda-data'
-              ? 'pda'
-              : activeSubMenu === 'iot-tag-data'
-              ? 'tag'
-              : activeSubMenu === 'iot-other-data'
-              ? 'other'
-              : 'env'
-          }
-          sensorData={sensorData}
-          cameras={cameras}
-          passageConfig={passageConfig}
-          passageLogs={passageLogs}
-          baseStations={baseStations}
-          pdaModifications={pdaModifications}
-          onSimulatePassageRead={onSimulatePassageRead}
         />
       )}
 

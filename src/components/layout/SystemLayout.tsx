@@ -3,7 +3,6 @@ import {
   LayoutDashboard,
   Database,
   Cpu,
-  Activity,
   ShieldAlert,
   Smartphone,
   Network,
@@ -17,9 +16,7 @@ import {
   FileSpreadsheet,
   Building2,
   ArrowRightLeft,
-  Video,
   Tag,
-  Radio,
   Sliders,
   BellRing,
 } from 'lucide-react';
@@ -61,7 +58,6 @@ export const SystemLayout: React.FC<SystemLayoutProps> = ({
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({
     basic: true,
     'iot-devices': true,
-    'iot-data': false,
     alarm: false,
   });
 
@@ -101,19 +97,6 @@ export const SystemLayout: React.FC<SystemLayoutProps> = ({
       children: [
         { key: 'iot-device-manage', name: '设备管理', icon: Cpu, topKey: 'iot-devices', subKey: 'iot-device-manage' },
         { key: 'iot-ear-tags', name: '定位耳标', icon: Tag, topKey: 'iot-devices', subKey: 'iot-ear-tags' },
-      ],
-    },
-    {
-      key: 'iot-data',
-      name: '物联数据',
-      icon: Activity,
-      topKey: 'iot-data',
-      children: [
-        { key: 'iot-env-data', name: '环境监测数据', icon: Activity, topKey: 'iot-data', subKey: 'iot-env-data' },
-        { key: 'iot-video-data', name: '视频监控画面流', icon: Video, topKey: 'iot-data', subKey: 'iot-video-data' },
-        { key: 'iot-pda-data', name: 'PDA修改同步台账', icon: Smartphone, topKey: 'iot-data', subKey: 'iot-pda-data' },
-        { key: 'iot-tag-data', name: '耳标生理遥测', icon: Tag, topKey: 'iot-data', subKey: 'iot-tag-data' },
-        { key: 'iot-other-data', name: '通道去重与基站数据', icon: Radio, topKey: 'iot-data', subKey: 'iot-other-data' },
       ],
     },
     {

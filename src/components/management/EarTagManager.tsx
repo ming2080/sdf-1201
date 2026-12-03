@@ -1,5 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { DeerRecord, DeviceInfo, HouseInfo } from '../../types/deer';
+import {
+  DeerRecord,
+  DeviceInfo,
+  HouseInfo,
+  PdaModificationRecord,
+  SensorDataRecord,
+} from '../../types/deer';
 import {
   Tag,
   Search,
@@ -11,12 +17,18 @@ import {
   Radio,
   Battery,
   Link2,
+  Download,
+  Activity,
+  FileCheck2,
+  Layers,
 } from 'lucide-react';
 
 interface EarTagManagerProps {
   devices: DeviceInfo[];
   deers: DeerRecord[];
   houses: HouseInfo[];
+  tagSensorData: SensorDataRecord[];
+  pdaModifications?: PdaModificationRecord[];
   onSaveDevice: (device: DeviceInfo, isNew: boolean) => void;
   onDeleteDevice: (deviceId: string) => void;
   onSelectDeer: (deer: DeerRecord) => void;
@@ -43,10 +55,13 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
   devices,
   deers,
   houses,
+  tagSensorData,
+  pdaModifications = [],
   onSaveDevice,
   onDeleteDevice,
   onSelectDeer,
 }) => {
+  const [viewMode, setViewMode] = useState<'devices' | 'data' | 'pda'>('devices');
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'alert' | 'offline'>('all');
   const [notice, setNotice] = useState<string | null>(null);
@@ -109,6 +124,49 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
     const bound = earTagDevices.filter((d) => Boolean(getBoundDeer(d))).length;
     return { total, online, alert, bound };
   }, [earTagDevices, deers]);
+
+  const filteredTagSensorData = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return tagSensorData.filter((row) => {
+      if (!q) return true;
+      const deer = deers.find((d) => d.earTagId === row.deviceCode);
+      return (
+        row.deviceCode.toLowerCase().includes(q) ||
+        row.houseName.toLowerCase().includes(q) ||
+        (row.earTagLocation || '').toLowerCase().includes(q) ||
+        (deer && deer.name.toLowerCase().includes(q))
+      );
+    });
+  }, [tagSensorData, searchTerm, deers]);
+
+  const filteredPdaLogs = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return pdaModifications;
+    return pdaModifications.filter(
+      (rec) =>
+        rec.modifyCode.toLowerCase().includes(q) ||
+        rec.earTagId.toLowerCase().includes(q) ||
+        rec.deerName.toLowerCase().includes(q) ||
+        rec.operator.toLowerCase().includes(q)
+    );
+  }, [pdaModifications, searchTerm]);
+
+  const handleExportTagCsv = () => {
+    const header = '序号,圈舍/位置,耳标编号,皮下测温(℃),今日计步,最近感知基站,上报时间';
+    const rows = filteredTagSensorData.map(
+      (r) =>
+        `${r.seq},${r.houseName},${r.deviceCode},${r.earTagTemp ?? ''},${r.earTagSteps ?? 0},${r.earTagLocation ?? ''},${r.timestamp}`
+    );
+    const blob = new Blob([`\uFEFF${header}\n${rows.join('\n')}`], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'tingchun_ear_tag_telemetry.csv';
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const openCreateModal = () => {
     const nextSeq = String(earTagDevices.length + 1).padStart(4, '0');
@@ -199,10 +257,10 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
           <div>
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Tag className="w-4 h-4 text-emerald-700" />
-              定位耳标独立管理台账
+              定位耳标与体征监测数据管理
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              独立维护全场景 UHF/BLE 定位测温耳标的入库建档、鹿只绑定关系、电量健康度与心跳上报周期配置。
+              统一维护 UHF/BLE 定位测温耳标的入库建档、鹿只绑定关系、电量健康度及耳标皮下测温/计步实时监测数据。
             </p>
           </div>
           <button
@@ -215,7 +273,7 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
         </div>
 
         {/* 4列紧凑汇总条 */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#e8f1eb] bg-[#f8fbf9]">
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#e8f1eb] bg-[#f8fbf9] border-b border-[#e8f1eb]">
           <div className="px-5 py-3">
             <div className="text-[11px] text-slate-500">在册定位耳标</div>
             <div className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-0.5">
@@ -241,6 +299,65 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
             </div>
           </div>
         </div>
+
+        {/* 视图切换标签：耳标台账管理 / 耳标监测数据 / PDA改档同步记录 */}
+        <div className="px-5 py-2.5 bg-[#f6faf7] flex items-center gap-2 overflow-x-auto">
+          <button
+            onClick={() => {
+              setViewMode('devices');
+              setSearchTerm('');
+            }}
+            className={`px-4 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              viewMode === 'devices'
+                ? 'bg-emerald-700 text-white shadow-xs'
+                : 'bg-white text-slate-600 border border-[#dce8e0] hover:text-slate-900 hover:border-emerald-400'
+            }`}
+          >
+            <Layers className={`w-3.5 h-3.5 ${viewMode === 'devices' ? 'text-emerald-100' : 'text-slate-400'}`} />
+            <span>耳标台账管理</span>
+            <span className={`font-mono text-[11px] tabular-nums ${viewMode === 'devices' ? 'text-emerald-200' : 'text-slate-400'}`}>
+              ({earTagDevices.length})
+            </span>
+          </button>
+
+          <button
+            onClick={() => {
+              setViewMode('data');
+              setSearchTerm('');
+            }}
+            className={`px-4 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              viewMode === 'data'
+                ? 'bg-emerald-700 text-white shadow-xs'
+                : 'bg-white text-slate-600 border border-[#dce8e0] hover:text-slate-900 hover:border-emerald-400'
+            }`}
+          >
+            <Activity className={`w-3.5 h-3.5 ${viewMode === 'data' ? 'text-emerald-100' : 'text-slate-400'}`} />
+            <span>耳标监测数据</span>
+            <span className={`font-mono text-[11px] tabular-nums ${viewMode === 'data' ? 'text-emerald-200' : 'text-slate-400'}`}>
+              ({tagSensorData.length})
+            </span>
+          </button>
+
+          {pdaModifications.length > 0 && (
+            <button
+              onClick={() => {
+                setViewMode('pda');
+                setSearchTerm('');
+              }}
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                viewMode === 'pda'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-white text-slate-600 border border-[#dce8e0] hover:text-slate-900 hover:border-emerald-400'
+              }`}
+            >
+              <FileCheck2 className={`w-3.5 h-3.5 ${viewMode === 'pda' ? 'text-emerald-100' : 'text-slate-400'}`} />
+              <span>PDA改档同步记录</span>
+              <span className={`font-mono text-[11px] tabular-nums ${viewMode === 'pda' ? 'text-emerald-200' : 'text-slate-400'}`}>
+                ({pdaModifications.length})
+              </span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 操作反馈提示 */}
@@ -251,7 +368,8 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
         </div>
       )}
 
-      {/* 检索过滤 + 耳标数据表格 */}
+      {/* 视图 1：耳标台账管理 */}
+      {viewMode === 'devices' && (
       <div className="bg-white rounded-xl border border-[#d6e4db] shadow-xs overflow-hidden">
         <div className="p-3.5 border-b border-[#e8f1eb] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -410,6 +528,173 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
           </table>
         </div>
       </div>
+      )}
+
+      {/* 视图 2：耳标监测数据（皮下测温、今日计步、感知基站） */}
+      {viewMode === 'data' && (
+        <div className="bg-white rounded-xl border border-[#d6e4db] shadow-xs overflow-hidden">
+          <div className="p-3.5 border-b border-[#e8f1eb] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="搜索耳标编号 / 圈舍 / 最近感知基站..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="bg-[#f6faf7] border border-[#d6e4db] text-xs text-slate-800 pl-9 pr-3 py-1.5 rounded-lg w-72 focus:border-emerald-600 focus:bg-white focus:outline-none transition-colors"
+                />
+              </div>
+              <span className="text-xs text-slate-500">
+                实时体征记录{' '}
+                <strong className="font-mono tabular-nums text-emerald-700">
+                  {filteredTagSensorData.length}
+                </strong>{' '}
+                条
+              </span>
+            </div>
+
+            <button
+              onClick={handleExportTagCsv}
+              className="px-3 py-1.5 bg-[#f6faf7] hover:bg-[#ebf3ee] text-slate-700 rounded-lg text-xs flex items-center gap-1.5 border border-[#d6e4db] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-700" />
+              <span>导出耳标监测CSV</span>
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-slate-700">
+              <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3">序号</th>
+                  <th className="px-4 py-3">圈舍 / 位置</th>
+                  <th className="px-4 py-3">耳标编号</th>
+                  <th className="px-4 py-3">关联鹿只</th>
+                  <th className="px-4 py-3">皮下测温</th>
+                  <th className="px-4 py-3">今日计步</th>
+                  <th className="px-4 py-3">最近感知基站</th>
+                  <th className="px-4 py-3">上报时间</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                {filteredTagSensorData.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-10 text-center font-sans text-slate-500">
+                      暂无匹配的耳标监测数据。
+                    </td>
+                  </tr>
+                ) : (
+                  filteredTagSensorData.map((row) => {
+                    const boundDeer = deers.find((d) => d.earTagId === row.deviceCode);
+                    return (
+                      <tr key={row.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="px-4 py-3 text-slate-400 font-sans">{row.seq}</td>
+                        <td className="px-4 py-3 font-sans font-medium text-slate-900">{row.houseName}</td>
+                        <td className="px-4 py-3 font-bold text-blue-700">{row.deviceCode}</td>
+                        <td className="px-4 py-3 font-sans">
+                          {boundDeer ? (
+                            <button
+                              onClick={() => onSelectDeer(boundDeer)}
+                              className="text-emerald-700 hover:text-emerald-900 font-medium inline-flex items-center gap-1 cursor-pointer underline-offset-2 hover:underline"
+                            >
+                              <Link2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>{boundDeer.name}</span>
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">-</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`font-bold ${
+                              (row.earTagTemp || 0) >= 39.8 ? 'text-rose-600' : 'text-emerald-700'
+                            }`}
+                          >
+                            {row.earTagTemp} ℃
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-blue-700 font-bold">
+                          {(row.earTagSteps ?? 0).toLocaleString()} 步
+                        </td>
+                        <td className="px-4 py-3 font-sans text-slate-600">{row.earTagLocation}</td>
+                        <td className="px-4 py-3 text-slate-400">{row.timestamp}</td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 视图 3：PDA 现场扫描与改档同步台账 */}
+      {viewMode === 'pda' && (
+        <div className="bg-white rounded-xl border border-[#d6e4db] shadow-xs overflow-hidden">
+          <div className="p-3.5 border-b border-[#e8f1eb] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="搜索后台修改编号 / 耳标编号 / 经办人..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="bg-[#f6faf7] border border-[#d6e4db] text-xs text-slate-800 pl-9 pr-3 py-1.5 rounded-lg w-72 focus:border-emerald-600 focus:bg-white focus:outline-none transition-colors"
+                />
+              </div>
+              <span className="text-xs text-slate-500">
+                共{' '}
+                <strong className="font-mono tabular-nums text-emerald-700">
+                  {filteredPdaLogs.length}
+                </strong>{' '}
+                条修改同步记录
+              </span>
+            </div>
+            <span className="text-xs text-slate-500">
+              PDA 液晶屏提交耳标档案变更后自动生成唯一后台修改编号
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-slate-700">
+              <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3">后台修改编号</th>
+                  <th className="px-4 py-3">耳标编号</th>
+                  <th className="px-4 py-3">鹿只名称</th>
+                  <th className="px-4 py-3">操作经办人</th>
+                  <th className="px-4 py-3">字段变更明细</th>
+                  <th className="px-4 py-3">同步时间</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-mono">
+                {filteredPdaLogs.map((rec) => (
+                  <tr key={rec.id} className="hover:bg-slate-50 transition-colors">
+                    <td className="px-4 py-3 font-bold text-emerald-700">{rec.modifyCode}</td>
+                    <td className="px-4 py-3 font-bold text-blue-700">{rec.earTagId}</td>
+                    <td className="px-4 py-3 font-sans font-medium text-slate-900">{rec.deerName}</td>
+                    <td className="px-4 py-3 font-sans text-slate-700">{rec.operator}</td>
+                    <td className="px-4 py-3 font-sans text-slate-800">
+                      <div className="space-y-0.5">
+                        {rec.changes.map((c, idx) => (
+                          <div key={idx} className="text-[11px]">
+                            <span className="text-slate-500">{c.field}:</span>{' '}
+                            <span className="line-through text-slate-400">{c.before}</span> →{' '}
+                            <strong className="text-emerald-700">{c.after}</strong>
+                          </div>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-slate-400 tabular-nums">{rec.timestamp}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* 定位耳标独立表单弹窗 */}
       {modalOpen && (
