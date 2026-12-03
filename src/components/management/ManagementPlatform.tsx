@@ -15,7 +15,8 @@ import {
   PdaModificationRecord,
 } from '../../types/deer';
 import { BasicInfoManager } from './BasicInfoManager';
-import { IotDeviceManager } from './IotDeviceManager';
+import { IotDeviceManager, DeviceManagerTabKey } from './IotDeviceManager';
+import { EarTagManager } from './EarTagManager';
 import { IotDataManager } from './IotDataManager';
 import { AlarmManager } from './AlarmManager';
 
@@ -25,6 +26,8 @@ interface ManagementPlatformProps {
   activeTopNav: ManagementTopNavKey;
   activeSubMenu: string;
   onSelectSubMenu: (key: string) => void;
+  deviceManagerTab: DeviceManagerTabKey;
+  onChangeDeviceManagerTab: (tab: DeviceManagerTabKey) => void;
   deers: DeerRecord[];
   houses: HouseInfo[];
   devices: DeviceInfo[];
@@ -51,6 +54,12 @@ interface ManagementPlatformProps {
   onUpdateRule: (rule: AlarmRule) => void;
   onAddAlarm: (alarm: Omit<AlarmItem, 'id'>) => void;
   onResolveAlarm: (alarmId: string, handler: string, action: string, result: string) => void;
+  onSaveBaseStation: (station: BaseStationZone, isNew: boolean) => void;
+  onDeleteBaseStation: (stationId: string) => void;
+  onSaveDevice: (device: DeviceInfo, isNew: boolean) => void;
+  onDeleteDevice: (deviceId: string) => void;
+  onSaveCamera: (camera: CameraPoint, isNew: boolean) => void;
+  onDeleteCamera: (cameraId: string) => void;
   onUpdateQuadConfig: (next: QuadVideoConfig) => void;
   onUpdatePassageConfig: (next: PassageTimeConfig) => void;
   onSimulatePassageRead: (period: 'morning' | 'evening', duplicate?: boolean) => void;
@@ -60,6 +69,8 @@ interface ManagementPlatformProps {
 export const ManagementPlatform: React.FC<ManagementPlatformProps> = ({
   activeTopNav,
   activeSubMenu,
+  deviceManagerTab,
+  onChangeDeviceManagerTab,
   deers,
   houses,
   devices,
@@ -80,6 +91,12 @@ export const ManagementPlatform: React.FC<ManagementPlatformProps> = ({
   onUpdateRule,
   onAddAlarm,
   onResolveAlarm,
+  onSaveBaseStation,
+  onDeleteBaseStation,
+  onSaveDevice,
+  onDeleteDevice,
+  onSaveCamera,
+  onDeleteCamera,
   onUpdateQuadConfig,
   onUpdatePassageConfig,
   onSimulatePassageRead,
@@ -106,25 +123,34 @@ export const ManagementPlatform: React.FC<ManagementPlatformProps> = ({
         />
       )}
 
-      {activeTopNav === 'iot-devices' && (
-        <IotDeviceManager
-          subTab={
-            activeSubMenu === 'iot-video-devices'
-              ? 'video'
-              : activeSubMenu === 'iot-pda-devices'
-              ? 'pda'
-              : activeSubMenu === 'iot-tag-devices'
-              ? 'tag'
-              : activeSubMenu === 'iot-other-devices'
-              ? 'other'
-              : 'env'
-          }
+      {activeTopNav === 'iot-devices' && activeSubMenu === 'iot-ear-tags' && (
+        <EarTagManager
           devices={devices}
+          deers={deers}
+          houses={houses}
+          onSaveDevice={onSaveDevice}
+          onDeleteDevice={onDeleteDevice}
+          onSelectDeer={onSelectDeer}
+        />
+      )}
+
+      {activeTopNav === 'iot-devices' && activeSubMenu !== 'iot-ear-tags' && (
+        <IotDeviceManager
+          activeTab={deviceManagerTab}
+          onChangeTab={onChangeDeviceManagerTab}
+          devices={devices}
+          houses={houses}
           cameras={cameras}
           quadConfig={quadConfig}
           passageConfig={passageConfig}
           passageLogs={passageLogs}
           baseStations={baseStations}
+          onSaveBaseStation={onSaveBaseStation}
+          onDeleteBaseStation={onDeleteBaseStation}
+          onSaveDevice={onSaveDevice}
+          onDeleteDevice={onDeleteDevice}
+          onSaveCamera={onSaveCamera}
+          onDeleteCamera={onDeleteCamera}
           onUpdateQuadConfig={onUpdateQuadConfig}
           onUpdatePassageConfig={onUpdatePassageConfig}
           onSimulatePassageRead={onSimulatePassageRead}

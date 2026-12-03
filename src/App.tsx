@@ -40,6 +40,7 @@ import {
 import { TopNavKey } from './components/common/TechHeader';
 import { CockpitDashboard } from './components/dashboard/CockpitDashboard';
 import { ManagementPlatform, ManagementTopNavKey } from './components/management/ManagementPlatform';
+import { DeviceManagerTabKey } from './components/management/IotDeviceManager';
 import { MobileAppSimulator } from './components/mobile/MobileAppSimulator';
 import { SystemTopology } from './components/topology/SystemTopology';
 import { ProductSpecs } from './components/spec/ProductSpecs';
@@ -51,17 +52,19 @@ export default function App() {
   const [currentTopNav, setCurrentTopNav] = useState<TopNavKey>('cockpit');
   // 二级子菜单状态
   const [currentSubNav, setCurrentSubNav] = useState<string>('basic-entry');
+  // 设备管理页内部标签页状态（仅管理：定位基站、通道读卡器、环境监控设备、视频摄像头）
+  const [deviceManagerTab, setDeviceManagerTab] = useState<DeviceManagerTabKey>('base_station');
 
   // 核心业务数据状态
   const [deers, setDeers] = useState<DeerRecord[]>(MOCK_DEERS);
   const [houses, setHouses] = useState<HouseInfo[]>(MOCK_HOUSES);
-  const [devices] = useState<DeviceInfo[]>(MOCK_DEVICES);
+  const [devices, setDevices] = useState<DeviceInfo[]>(MOCK_DEVICES);
   const [alarms, setAlarms] = useState<AlarmItem[]>(MOCK_ALARMS);
   const [rules, setRules] = useState<AlarmRule[]>(MOCK_ALARM_RULES);
   const [transfers, setTransfers] = useState<TransferRecord[]>(MOCK_TRANSFER_RECORDS);
 
   // 南平庭春鹿业场景专属全局联动状态
-  const [cameras] = useState<CameraPoint[]>(MOCK_CAMERAS);
+  const [cameras, setCameras] = useState<CameraPoint[]>(MOCK_CAMERAS);
   const [quadConfig, setQuadConfig] = useState<QuadVideoConfig>(MOCK_QUAD_VIDEO_CONFIG);
   const [passageConfig, setPassageConfig] = useState<PassageTimeConfig>(MOCK_PASSAGE_TIME_CONFIG);
   const [passageLogs, setPassageLogs] = useState<PassageReadRecord[]>(MOCK_PASSAGE_LOGS);
@@ -84,15 +87,27 @@ export default function App() {
 
   // 从其他模块跳转至管理中台子菜单
   const navigateToSubMenu = (menuKey: string) => {
-    setCurrentSubNav(menuKey);
     if (menuKey.startsWith('basic')) {
       setCurrentTopNav('basic');
-    } else if (menuKey.includes('-devices')) {
+      setCurrentSubNav(menuKey);
+    } else if (menuKey === 'iot-ear-tags' || menuKey === 'iot-tag-devices') {
       setCurrentTopNav('iot-devices');
+      setCurrentSubNav('iot-ear-tags');
+    } else if (menuKey.includes('-devices') || menuKey === 'iot-device-manage') {
+      setCurrentTopNav('iot-devices');
+      setCurrentSubNav('iot-device-manage');
+      if (menuKey === 'iot-env-devices') setDeviceManagerTab('env');
+      else if (menuKey === 'iot-video-devices') setDeviceManagerTab('video');
+      else if (menuKey === 'iot-other-devices') setDeviceManagerTab('passage_reader');
+      else setDeviceManagerTab('base_station');
     } else if (menuKey.includes('-data')) {
       setCurrentTopNav('iot-data');
+      setCurrentSubNav(menuKey);
     } else if (menuKey.startsWith('alarm')) {
       setCurrentTopNav('alarm');
+      setCurrentSubNav(menuKey);
+    } else {
+      setCurrentSubNav(menuKey);
     }
   };
 
@@ -444,6 +459,52 @@ export default function App() {
     );
   };
 
+  // 设备、基站与摄像头统一增删改查处理器（同步大屏地图与四宫格配置）
+  const handleSaveBaseStation = (station: BaseStationZone, isNew: boolean) => {
+    setBaseStations((prev) =>
+      isNew ? [station, ...prev] : prev.map((bs) => (bs.id === station.id ? station : bs))
+    );
+  };
+
+  const handleDeleteBaseStation = (stationId: string) => {
+    setBaseStations((prev) => prev.filter((bs) => bs.id !== stationId));
+  };
+
+  const handleSaveDevice = (device: DeviceInfo, isNew: boolean) => {
+    setDevices((prev) =>
+      isNew ? [device, ...prev] : prev.map((d) => (d.id === device.id ? device : d))
+    );
+  };
+
+  const handleDeleteDevice = (deviceId: string) => {
+    setDevices((prev) => prev.filter((d) => d.id !== deviceId));
+  };
+
+  const handleSaveCamera = (camera: CameraPoint, isNew: boolean) => {
+    setCameras((prev) =>
+      isNew ? [camera, ...prev] : prev.map((c) => (c.id === camera.id ? camera : c))
+    );
+  };
+
+  const handleDeleteCamera = (cameraId: string) => {
+    setCameras((prev) => {
+      const nextList = prev.filter((c) => c.id !== cameraId);
+      const fallbackId = nextList[0]?.id || '';
+      if (fallbackId) {
+        setQuadConfig((q) => ({
+          ...q,
+          cameraIds: q.cameraIds.map((id) => (id === cameraId ? fallbackId : id)) as [
+            string,
+            string,
+            string,
+            string
+          ],
+        }));
+      }
+      return nextList;
+    });
+  };
+
   const pendingAlarms = alarms.filter((a) => a.status !== 'resolved');
 
   const isManagementSection =
@@ -459,8 +520,12 @@ export default function App() {
     } else {
       if (topKey === 'basic' && !currentSubNav.startsWith('basic')) {
         setCurrentSubNav('basic-entry');
-      } else if (topKey === 'iot-devices' && !currentSubNav.includes('-devices')) {
-        setCurrentSubNav('iot-video-devices');
+      } else if (
+        topKey === 'iot-devices' &&
+        currentSubNav !== 'iot-device-manage' &&
+        currentSubNav !== 'iot-ear-tags'
+      ) {
+        setCurrentSubNav('iot-device-manage');
       } else if (topKey === 'iot-data' && !currentSubNav.includes('-data')) {
         setCurrentSubNav('iot-other-data');
       } else if (topKey === 'alarm' && !currentSubNav.startsWith('alarm')) {
@@ -512,6 +577,8 @@ export default function App() {
               activeTopNav={currentTopNav as ManagementTopNavKey}
               activeSubMenu={currentSubNav}
               onSelectSubMenu={setCurrentSubNav}
+              deviceManagerTab={deviceManagerTab}
+              onChangeDeviceManagerTab={setDeviceManagerTab}
               deers={deers}
               houses={houses}
               devices={devices}
@@ -534,6 +601,12 @@ export default function App() {
               onResolveAlarm={(id, handler, action, res) =>
                 handleResolveAlarm(id, handler, action, res)
               }
+              onSaveBaseStation={handleSaveBaseStation}
+              onDeleteBaseStation={handleDeleteBaseStation}
+              onSaveDevice={handleSaveDevice}
+              onDeleteDevice={handleDeleteDevice}
+              onSaveCamera={handleSaveCamera}
+              onDeleteCamera={handleDeleteCamera}
               onUpdateQuadConfig={setQuadConfig}
               onUpdatePassageConfig={setPassageConfig}
               onSimulatePassageRead={handleSimulatePassageRead}

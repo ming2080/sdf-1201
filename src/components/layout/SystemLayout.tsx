@@ -57,10 +57,10 @@ export const SystemLayout: React.FC<SystemLayoutProps> = ({
   onOpenAlarmModal,
   children,
 }) => {
-  // 控制各菜单项的手风琴折叠展开状态 (默认展开基础管理、物联设备、物联数据、告警预警)
+  // 控制各菜单项的手风琴折叠展开状态
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({
     basic: true,
-    'iot-devices': false,
+    'iot-devices': true,
     'iot-data': false,
     alarm: false,
   });
@@ -99,11 +99,8 @@ export const SystemLayout: React.FC<SystemLayoutProps> = ({
       icon: Cpu,
       topKey: 'iot-devices',
       children: [
-        { key: 'iot-env-devices', name: '环境监测设备', icon: Activity, topKey: 'iot-devices', subKey: 'iot-env-devices' },
-        { key: 'iot-video-devices', name: '视频监控与四宫格', icon: Video, topKey: 'iot-devices', subKey: 'iot-video-devices' },
-        { key: 'iot-pda-devices', name: 'PDA手持终端', icon: Smartphone, topKey: 'iot-devices', subKey: 'iot-pda-devices' },
-        { key: 'iot-tag-devices', name: '智能耳标网关', icon: Tag, topKey: 'iot-devices', subKey: 'iot-tag-devices' },
-        { key: 'iot-other-devices', name: '通道读卡与定位基站', icon: Radio, topKey: 'iot-devices', subKey: 'iot-other-devices' },
+        { key: 'iot-device-manage', name: '设备管理', icon: Cpu, topKey: 'iot-devices', subKey: 'iot-device-manage' },
+        { key: 'iot-ear-tags', name: '定位耳标', icon: Tag, topKey: 'iot-devices', subKey: 'iot-ear-tags' },
       ],
     },
     {

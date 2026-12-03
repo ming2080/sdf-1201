@@ -165,6 +165,8 @@ export interface CameraPoint {
   resolution: string;
   aiTag: string;
   ip: string;
+  cameraType?: '高清球机(PTZ)' | '固定枪机' | '双光热成像';
+  ptzSupported?: boolean;
 }
 
 export interface QuadVideoConfig {
@@ -205,6 +207,12 @@ export interface BaseStationZone {
   statusColor: 'emerald' | 'cyan' | 'amber' | 'rose';
   lastSyncHour: string;
   sampleTagIds: string[];
+  model?: string;
+  coverageRadiusM?: number;
+  powerSupply?: '市电220V' | '太阳能+锂电' | 'PoE供电';
+  commMode?: '4G CAT.1' | 'LoRaWAN' | '以太网';
+  syncIntervalMin?: number;
+  status?: 'online' | 'offline' | 'alert';
 }
 
 export interface PdaModificationRecord {
