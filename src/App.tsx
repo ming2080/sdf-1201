@@ -38,7 +38,8 @@ import {
   PdaModificationRecord,
 } from './types/deer';
 import { TopNavKey } from './components/common/TechHeader';
-import { CockpitDashboard } from './components/dashboard/CockpitDashboard';
+import { CockpitDashboard, CockpitUserInfo } from './components/dashboard/CockpitDashboard';
+import { LoginView } from './components/auth/LoginView';
 import { ManagementPlatform, ManagementTopNavKey } from './components/management/ManagementPlatform';
 import { DeviceManagerTabKey } from './components/management/IotDeviceManager';
 import { MobileAppSimulator } from './components/mobile/MobileAppSimulator';
@@ -84,6 +85,31 @@ export default function App() {
   // 全局交互状态
   const [selectedDeer, setSelectedDeer] = useState<DeerRecord | null>(null);
   const [isQuickAlarmModalOpen, setIsQuickAlarmModalOpen] = useState(false);
+
+  // 登录与账户状态（点击驾驶舱或管理台登录者信息可注销退出系统）
+  const [isLoggedIn, setIsLoggedIn] = useState(true);
+  const [loggedOutMessage, setLoggedOutMessage] = useState<string>('');
+  const [currentUser, setCurrentUser] = useState<CockpitUserInfo>({
+    name: '张工',
+    role: '驻场畜牧主管',
+    avatarText: '张',
+    account: 'zhanggong@tingchun.cn',
+    department: '南平庭春鹿业示范基地',
+  });
+
+  const handleLogout = () => {
+    setSelectedDeer(null);
+    setIsQuickAlarmModalOpen(false);
+    setLoggedOutMessage(`账号「${currentUser.name}」已安全注销退出系统`);
+    setIsLoggedIn(false);
+  };
+
+  const handleLoginSuccess = (user: CockpitUserInfo) => {
+    setCurrentUser(user);
+    setLoggedOutMessage('');
+    setCurrentTopNav('cockpit');
+    setIsLoggedIn(true);
+  };
 
   // 从其他模块跳转至管理中台子菜单
   const navigateToSubMenu = (menuKey: string) => {
@@ -537,6 +563,15 @@ export default function App() {
     }
   };
 
+  if (!isLoggedIn) {
+    return (
+      <LoginView
+        loggedOutMessage={loggedOutMessage}
+        onLoginSuccess={handleLoginSuccess}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#eef4f0] text-slate-800 flex flex-col font-sans selection:bg-emerald-600 selection:text-white">
       {currentTopNav === 'cockpit' ? (
@@ -566,6 +601,8 @@ export default function App() {
             )
           }
           onOpenAlarmQuickModal={() => setIsQuickAlarmModalOpen(true)}
+          currentUser={currentUser}
+          onLogout={handleLogout}
         />
       ) : (
         <SystemLayout
@@ -574,6 +611,8 @@ export default function App() {
           onNavigate={handleUnifiedNavigate}
           pendingAlarmCount={pendingAlarms.length}
           onOpenAlarmModal={() => setIsQuickAlarmModalOpen(true)}
+          currentUser={currentUser}
+          onLogout={handleLogout}
         >
           {isManagementSection && (
             <ManagementPlatform

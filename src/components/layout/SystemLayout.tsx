@@ -19,8 +19,10 @@ import {
   Tag,
   Sliders,
   BellRing,
+  LogOut,
 } from 'lucide-react';
 import { TopNavKey } from '../common/TechHeader';
+import { CockpitUserInfo } from '../dashboard/CockpitDashboard';
 
 export interface MenuItemConfig {
   key: string;
@@ -43,6 +45,8 @@ interface SystemLayoutProps {
   onNavigate: (topKey: TopNavKey, subKey?: string) => void;
   pendingAlarmCount: number;
   onOpenAlarmModal: () => void;
+  currentUser?: CockpitUserInfo;
+  onLogout?: () => void;
   children: React.ReactNode;
 }
 
@@ -52,6 +56,8 @@ export const SystemLayout: React.FC<SystemLayoutProps> = ({
   onNavigate,
   pendingAlarmCount,
   onOpenAlarmModal,
+  currentUser,
+  onLogout,
   children,
 }) => {
   // 控制各菜单项的手风琴折叠展开状态
@@ -337,16 +343,30 @@ export const SystemLayout: React.FC<SystemLayoutProps> = ({
               <HelpCircle className="w-4 h-4" />
             </button>
 
-            {/* 用户个人资料卡片 (生态深绿底头像) */}
+            {/* 用户个人资料卡片 (点击可注销退出系统) */}
             <div className="flex items-center space-x-2 pl-2 border-l border-[#d6e4db]">
               <div className="relative w-8 h-8 rounded-full bg-emerald-700 text-white font-bold text-xs flex items-center justify-center shadow-xs">
-                <span>张</span>
+                <span>{currentUser?.avatarText || '张'}</span>
                 <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-400 rounded-full ring-2 ring-white" />
               </div>
               <div className="hidden lg:block text-left">
-                <div className="text-xs font-bold text-slate-800 leading-tight">张工</div>
-                <div className="text-[10px] text-emerald-700 font-medium">驻场畜牧主管</div>
+                <div className="text-xs font-bold text-slate-800 leading-tight">
+                  {currentUser?.name || '张工'}
+                </div>
+                <div className="text-[10px] text-emerald-700 font-medium">
+                  {currentUser?.role || '驻场畜牧主管'}
+                </div>
               </div>
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="ml-1 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                  title="注销退出系统"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
         </header>

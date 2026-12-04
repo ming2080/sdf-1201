@@ -20,6 +20,15 @@ export interface ThreeCameraPreset {
   nonce: number;
 }
 
+export type SceneQualityMode = 'high' | 'low';
+
+export interface PerformanceReport {
+  fps: number;
+  isLowSpecDevice: boolean;
+  rendererName: string;
+  reason?: string;
+}
+
 interface DeerFarm3DSceneProps {
   baseStations: BaseStationZone[];
   cameras: CameraPoint[];
@@ -29,6 +38,10 @@ interface DeerFarm3DSceneProps {
   isPlayingTrack: boolean;
   trackProgress: number;
   cameraPreset: ThreeCameraPreset | null;
+  autoCruise: boolean;
+  qualityMode: SceneQualityMode;
+  onAutoCruiseStop?: () => void;
+  onPerformanceReport?: (report: PerformanceReport) => void;
   onProjectedUpdate: (positions: Record<string, ProjectedPin>) => void;
   onCanvasBackgroundClick: () => void;
 }
@@ -43,41 +56,278 @@ export function mapPercentToWorldXZ(xPct: number, yPct: number): [number, number
 }
 
 /**
- * 连续地形高度函数：中心场区与道路保持平坦，北侧后山与东西两侧坡地平滑隆起
+ * 连续地形高度函数：中心场区与道路保持平坦，北侧后山与东西两侧坡地平滑隆起，
+ * 外围延伸至连绵青黛远山，与天空地平线无缝融合
  */
 export function getTerrainHeight(wx: number, wz: number): number {
+  const distFromCenter = Math.hypot(wx, wz);
+
   // 中心平坦场区包络（鹿舍庭院 + 通道 + 前门场地）
   const farmDistX = Math.max(0, Math.abs(wx) - 24);
   const farmDistZ = wz < -20 ? -20 - wz : wz > 26 ? wz - 26 : 0;
   const flatBlend = Math.min(1, Math.hypot(farmDistX * 0.08, farmDistZ * 0.075));
 
-  // 北侧后山抬升
-  const northSlope = wz < -18 ? Math.pow((-18 - wz) / 28, 1.35) * 11.5 : 0;
+  // 北侧后山抬升（限制最大高度避免突兀尖峰，呈现柔和绵延山脊）
+  const northDist = wz < -18 ? Math.min(95, -18 - wz) : 0;
+  const northSlope = northDist > 0 ? Math.pow(northDist / 28, 1.2) * 11.2 : 0;
+
   // 东西山丘柔和起伏
   const hillNoise =
     Math.sin(wx * 0.085 + 0.4) * Math.cos(wz * 0.09 - 0.2) * 2.2 +
     Math.sin(wx * 0.17 - wz * 0.12) * 0.85;
 
-  // 南侧国道附近压平
-  const roadSuppress = wz > 22 ? Math.max(0.08, 1 - (wz - 22) / 16) : 1;
+  // 外围连绵远山层峦（距场区 72m 以外缓慢抬升形成环抱群山天际线，300m 后渐缓融入雾霭）
+  let distantMountain = 0;
+  if (distFromCenter > 68) {
+    const ringFactor = Math.min(1, (distFromCenter - 68) / 85);
+    const fadeEdge = distFromCenter > 240 ? Math.max(0.15, 1 - (distFromCenter - 240) / 140) : 1;
+    const ridge1 = Math.sin(wx * 0.026 + 0.8) * Math.cos(wz * 0.024 - 0.5) * 0.5 + 0.5;
+    const ridge2 = Math.sin(wx * 0.052 - wz * 0.044) * 0.5 + 0.5;
+    // 北侧与东西侧群山更高，南侧略低保持通透视野
+    const dirWeight = wz < 10 ? 1.15 : 0.65;
+    distantMountain = (ridge1 * 24 + ridge2 * 9) * ringFactor * fadeEdge * dirWeight;
+  }
 
-  return Math.max(0, (northSlope + Math.max(0, hillNoise) * 2.1) * flatBlend * roadSuppress);
+  // 南侧国道附近压平
+  const roadSuppress =
+    wz > 22 && wz < 46 && Math.abs(wx) < 88
+      ? Math.max(0.08, 1 - Math.sin(((wz - 22) / 24) * Math.PI) * 0.92)
+      : 1;
+
+  const coreHeight = Math.max(0, (northSlope + Math.max(0, hillNoise) * 2.1) * flatBlend * roadSuppress);
+  return Math.max(0, coreHeight + distantMountain * roadSuppress);
 }
 
 const SOFTWARE_GL_REGEX = /swiftshader|llvmpipe|softpipe|mesa|microsoft basic render|lavapipe|vmware/i;
+const LOW_END_GPU_REGEX = /intel\(r\)\s*(hd|uhd)\s*graphics\s*(400|500|510|520|530|600|605|610|620|630)|intel.*gma|mali-4|adreno\s*\(tm\)\s*(3|4|5)/i;
 
-function detectSoftwareWebGL(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
+/**
+ * 预检测客户端硬件配置（CPU 核数、内存、省电偏好）
+ */
+export function detectLowSpecEnvironment(): { isLowSpec: boolean; reason: string } {
+  if (typeof navigator === 'undefined') {
+    return { isLowSpec: false, reason: '' };
+  }
+  const cores = navigator.hardwareConcurrency || 8;
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory || 8;
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+
+  if (cores <= 4) {
+    return { isLowSpec: true, reason: `CPU核心数较低 (${cores}核)` };
+  }
+  if (mem <= 4) {
+    return { isLowSpec: true, reason: `系统内存受限 (${mem}GB)` };
+  }
+  if (reducedMotion) {
+    return { isLowSpec: true, reason: '系统已开启减弱动态效果' };
+  }
+  return { isLowSpec: false, reason: '' };
+}
+
+function detectWebGLCapability(gl: WebGLRenderingContext | WebGL2RenderingContext): {
+  isSoftwareGl: boolean;
+  isLowEndGpu: boolean;
+  rendererName: string;
+} {
+  let rendererName = 'WebGL GPU';
   try {
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     if (ext) {
-      const rendererStr = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
-      if (SOFTWARE_GL_REGEX.test(rendererStr)) return true;
+      const unmasked = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+      if (unmasked) rendererName = unmasked;
+    } else {
+      rendererName = String(gl.getParameter(gl.RENDERER) || 'WebGL GPU');
     }
-    const baseRenderer = String(gl.getParameter(gl.RENDERER) || '');
-    return SOFTWARE_GL_REGEX.test(baseRenderer);
   } catch {
-    return false;
+    // ignore
   }
+  return {
+    isSoftwareGl: SOFTWARE_GL_REGEX.test(rendererName),
+    isLowEndGpu: LOW_END_GPU_REGEX.test(rendererName),
+    rendererName,
+  };
+}
+
+/**
+ * 程序化生成柔和蓬松白云贴图（Canvas2D 多瓣羽化 + 日光顶亮底阴）
+ */
+function createFluffyCloudTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+
+    // 底层柔和淡灰蓝阴影云团（赋予体积厚度）
+    const puffsShadow: Array<[number, number, number, number]> = [
+      [128, 152, 74, 0.24],
+      [82, 150, 54, 0.2],
+      [174, 150, 56, 0.2],
+    ];
+    puffsShadow.forEach(([x, y, r, alpha]) => {
+      const g = ctx.createRadialGradient(x, y, r * 0.1, x, y, r);
+      g.addColorStop(0, `rgba(182, 208, 232, ${alpha})`);
+      g.addColorStop(0.6, `rgba(195, 218, 238, ${alpha * 0.55})`);
+      g.addColorStop(1, 'rgba(205, 224, 240, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // 主体晴日暖白蓬松云瓣
+    const puffsMain: Array<[number, number, number, number]> = [
+      [128, 122, 68, 0.72],
+      [84, 134, 52, 0.62],
+      [172, 134, 54, 0.62],
+      [108, 102, 46, 0.64],
+      [152, 106, 44, 0.6],
+      [58, 144, 36, 0.42],
+      [198, 144, 36, 0.42],
+    ];
+    puffsMain.forEach(([x, y, r, alpha]) => {
+      const g = ctx.createRadialGradient(x, y - r * 0.18, r * 0.08, x, y, r);
+      g.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
+      g.addColorStop(0.55, `rgba(246, 251, 255, ${alpha * 0.65})`);
+      g.addColorStop(1, 'rgba(235, 246, 255, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * 构建 GLSL 晴朗蓝天白云穹顶（大气垂直渐变 + 太阳米氏光晕 + 柔和飘动高空卷云）
+ */
+function createSkyDomeMesh(sunDir: THREE.Vector3): {
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+  geometry: THREE.SphereGeometry;
+} {
+  const geometry = new THREE.SphereGeometry(375, 40, 24);
+  const material = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uTopColor: { value: new THREE.Color('#1a6bc2') },
+      uMidColor: { value: new THREE.Color('#5daee8') },
+      uHorizonColor: { value: new THREE.Color('#d2eaf8') },
+      uGroundColor: { value: new THREE.Color('#c2dfee') },
+      uSunDirection: { value: sunDir.clone().normalize() },
+      uTime: { value: 0 },
+      uCloudIntensity: { value: 1.0 },
+    },
+    vertexShader: `
+      varying vec3 vWorldDir;
+      void main() {
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vWorldDir = normalize(position);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uTopColor;
+      uniform vec3 uMidColor;
+      uniform vec3 uHorizonColor;
+      uniform vec3 uGroundColor;
+      uniform vec3 uSunDirection;
+      uniform float uTime;
+      uniform float uCloudIntensity;
+      varying vec3 vWorldDir;
+
+      // 轻量平滑二维值噪声（用于高空卷云丝带）
+      float hash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+      }
+
+      float noise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash(i);
+        float b = hash(i + vec2(1.0, 0.0));
+        float c = hash(i + vec2(0.0, 1.0));
+        float d = hash(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      }
+
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float amp = 0.52;
+        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+        for (int i = 0; i < 3; i++) {
+          v += amp * noise(p);
+          p = rot * p * 2.05 + vec2(3.1, 1.7);
+          amp *= 0.48;
+        }
+        return v;
+      }
+
+      void main() {
+        vec3 dir = normalize(vWorldDir);
+        float h = dir.y;
+
+        // 1. 大气天穹三段自然渐变
+        vec3 skyCol;
+        if (h >= 0.0) {
+          float t1 = pow(clamp(h * 2.35, 0.0, 1.0), 0.72);
+          float t2 = pow(clamp((h - 0.14) / 0.86, 0.0, 1.0), 0.85);
+          skyCol = mix(uHorizonColor, uMidColor, t1);
+          skyCol = mix(skyCol, uTopColor, t2);
+        } else {
+          skyCol = mix(uHorizonColor, uGroundColor, clamp(-h * 4.5, 0.0, 1.0));
+        }
+
+        // 2. 晴日太阳光盘 + 柔和金色大气光晕
+        float sunDot = max(dot(dir, uSunDirection), 0.0);
+        float sunHalo = pow(sunDot, 10.0) * 0.24 + pow(sunDot, 64.0) * 0.35;
+        float sunCore = smoothstep(0.9985, 0.9996, sunDot) * 0.9;
+        skyCol += vec3(1.0, 0.95, 0.84) * sunHalo;
+        skyCol += vec3(1.0, 0.98, 0.92) * sunCore;
+
+        // 3. 高空柔和卷云与积云纹理（在天穹上方平滑投射，地平线柔和淡出）
+        if (h > 0.03 && uCloudIntensity > 0.01) {
+          vec2 uv = dir.xz / (h + 0.22);
+          vec2 drift = vec2(uTime * 0.012, uTime * 0.005);
+          float c1 = fbm(uv * 1.15 + drift);
+          float c2 = fbm(uv * 2.2 - drift * 0.6 + vec2(4.2, 1.8));
+          float cloudShape = smoothstep(0.47, 0.78, c1 * 0.72 + c2 * 0.38);
+
+          // 地平线淡出避免畸变，天顶略减密度留出清澈蓝天
+          float horizonFade = smoothstep(0.03, 0.22, h);
+          float zenithFade = 1.0 - smoothstep(0.68, 0.98, h) * 0.32;
+          float cloudMask = cloudShape * horizonFade * zenithFade * 0.72 * uCloudIntensity;
+
+          // 云层亮部暖白 + 暗部微蓝
+          vec3 cloudLight = mix(vec3(0.90, 0.95, 0.99), vec3(1.0, 0.99, 0.96), pow(sunDot, 2.0) * 0.6 + 0.4);
+          skyCol = mix(skyCol, cloudLight, clamp(cloudMask, 0.0, 0.85));
+        }
+
+        // 4. 地平线薄雾光带，确保与 Scene Fog 无缝融为一体
+        float horizonMist = exp(-abs(h) * 14.0) * 0.36;
+        skyCol = mix(skyCol, uHorizonColor, horizonMist);
+
+        gl_FragColor = vec4(skyCol, 1.0);
+      }
+    `,
+  });
+
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.renderOrder = -10;
+  return { mesh, material, geometry };
 }
 
 /**
@@ -97,14 +347,12 @@ function createBarnGroup(opts: {
   const group = new THREE.Group();
   const { width, depth, wallHeight, roofHeight, wallMat, roofMat, trimMat, windowMat, ridgeAlongZ } = opts;
 
-  // 台基底座
   const plinthGeo = new THREE.BoxGeometry(width + 0.6, 0.35, depth + 0.6);
   const plinth = new THREE.Mesh(plinthGeo, trimMat);
   plinth.position.y = 0.175;
   plinth.receiveShadow = true;
   group.add(plinth);
 
-  // 主体墙身
   const wallGeo = new THREE.BoxGeometry(width, wallHeight, depth);
   const wall = new THREE.Mesh(wallGeo, wallMat);
   wall.position.y = 0.35 + wallHeight / 2;
@@ -112,7 +360,6 @@ function createBarnGroup(opts: {
   wall.receiveShadow = true;
   group.add(wall);
 
-  // 窗户条带（前后立面）
   const winCount = Math.max(2, Math.floor(width / 3.4));
   const winGeo = new THREE.BoxGeometry(1.1, 0.75, 0.12);
   for (let i = 0; i < winCount; i++) {
@@ -126,7 +373,6 @@ function createBarnGroup(opts: {
     group.add(wBack);
   }
 
-  // 双坡人字形屋顶（使用 ExtrudeGeometry 挤出精准三角山墙屋盖）
   const span = ridgeAlongZ ? width + 0.9 : depth + 0.9;
   const runLen = ridgeAlongZ ? depth + 0.8 : width + 0.8;
   const roofShape = new THREE.Shape();
@@ -153,7 +399,6 @@ function createBarnGroup(opts: {
   roofMesh.receiveShadow = true;
   group.add(roofMesh);
 
-  // 屋脊压条
   const ridgeGeo = ridgeAlongZ
     ? new THREE.BoxGeometry(0.32, 0.22, runLen + 0.15)
     : new THREE.BoxGeometry(runLen + 0.15, 0.22, 0.32);
@@ -161,7 +406,6 @@ function createBarnGroup(opts: {
   ridge.position.y = 0.32 + wallHeight + roofHeight;
   group.add(ridge);
 
-  // 屋面瓦楞纹理条
   const ribCount = Math.max(4, Math.floor(runLen / 1.5));
   const ribLen = Math.hypot(span / 2, roofHeight);
   const slopeAngle = Math.atan2(roofHeight, span / 2);
@@ -197,7 +441,6 @@ function createDeerModel(
 ): THREE.Group {
   const deer = new THREE.Group();
 
-  // 躯干
   const bodyGeo = new THREE.CapsuleGeometry(0.36, 0.85, 6, 10);
   bodyGeo.rotateZ(Math.PI / 2);
   const body = new THREE.Mesh(bodyGeo, coatMat);
@@ -205,13 +448,11 @@ function createDeerModel(
   body.castShadow = true;
   deer.add(body);
 
-  // 腹部浅毛
   const bellyGeo = new THREE.BoxGeometry(0.75, 0.22, 0.44);
   const belly = new THREE.Mesh(bellyGeo, bellyMat);
   belly.position.set(0, 0.72, 0);
   deer.add(belly);
 
-  // 梅花白斑点
   const spotGeo = new THREE.SphereGeometry(0.065, 6, 6);
   [
     [-0.25, 1.08, 0.33],
@@ -226,7 +467,6 @@ function createDeerModel(
     deer.add(sp);
   });
 
-  // 颈部 + 头部支点组（支持吃草抬头动画）
   const headPivot = new THREE.Group();
   headPivot.name = 'headPivot';
   headPivot.position.set(0.48, 1.08, 0);
@@ -278,7 +518,6 @@ function createDeerModel(
 
   deer.add(headPivot);
 
-  // 四肢
   const legGeo = new THREE.CylinderGeometry(0.06, 0.048, 0.72, 6);
   [
     [0.34, 0.36, 0.18],
@@ -304,13 +543,17 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
   isPlayingTrack,
   trackProgress,
   cameraPreset,
+  autoCruise,
+  qualityMode,
+  onAutoCruiseStop,
+  onPerformanceReport,
   onProjectedUpdate,
   onCanvasBackgroundClick,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
-  // 动态同步的 refs（避免重建 WebGL 上下文）
+  // 动态同步 refs（避免重建 WebGL 上下文）
   const propsRef = useRef({
     baseStations,
     cameras,
@@ -319,6 +562,10 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     showRegionLayer,
     isPlayingTrack,
     trackProgress,
+    autoCruise,
+    qualityMode,
+    onAutoCruiseStop,
+    onPerformanceReport,
     onProjectedUpdate,
     onCanvasBackgroundClick,
   });
@@ -330,9 +577,16 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     showRegionLayer,
     isPlayingTrack,
     trackProgress,
+    autoCruise,
+    qualityMode,
+    onAutoCruiseStop,
+    onPerformanceReport,
     onProjectedUpdate,
     onCanvasBackgroundClick,
   };
+
+  // 运行时画质热切换句柄
+  const applyQualityRef = useRef<((mode: SceneQualityMode) => void) | null>(null);
 
   // 相机平滑聚焦控制 ref
   const cameraGoalRef = useRef<{
@@ -341,17 +595,22 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     position: THREE.Vector3;
   }>({
     active: false,
-    target: new THREE.Vector3(0, 0, -2),
-    position: new THREE.Vector3(0, 56, 48),
+    target: new THREE.Vector3(0, 1.5, -4),
+    position: new THREE.Vector3(0, 38, 56),
   });
+
+  useEffect(() => {
+    applyQualityRef.current?.(qualityMode);
+  }, [qualityMode]);
 
   useEffect(() => {
     if (!cameraPreset) return;
     if (cameraPreset.id === 'reset') {
+      // 全景航拍：略低仰角让蓝天白云与鹿场建筑完美同框融合
       cameraGoalRef.current = {
         active: true,
-        target: new THREE.Vector3(0, 0, -2),
-        position: new THREE.Vector3(0, 56, 48),
+        target: new THREE.Vector3(0, 1.5, -4),
+        position: new THREE.Vector3(0, 38, 56),
       };
       return;
     }
@@ -366,8 +625,8 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     if (cameraPreset.id === 'mountain') {
       cameraGoalRef.current = {
         active: true,
-        target: new THREE.Vector3(0, 4, -26),
-        position: new THREE.Vector3(-12, 34, 10),
+        target: new THREE.Vector3(0, 5.5, -28),
+        position: new THREE.Vector3(-12, 26, 16),
       };
       return;
     }
@@ -378,7 +637,7 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     cameraGoalRef.current = {
       active: true,
       target: new THREE.Vector3(wx, wy + 1.5, wz),
-      position: new THREE.Vector3(wx + dist * 0.25, wy + dist * 0.92, wz + dist * 0.88),
+      position: new THREE.Vector3(wx + dist * 0.25, wy + dist * 0.78, wz + dist * 0.95),
     };
   }, [cameraPreset]);
 
@@ -386,62 +645,131 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     const mount = containerRef.current;
     if (!mount) return;
 
-    // 1. 初始化 WebGLRenderer（含软件 GL 降级检测）
+    const envHint = detectLowSpecEnvironment();
+    const initialLow = propsRef.current.qualityMode === 'low';
+
+    // 1. 初始化 WebGLRenderer（含低配/软件 GL 降级检测）
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance',
+      antialias: !initialLow,
+      powerPreference: initialLow ? 'low-power' : 'high-performance',
       alpha: false,
     });
     const gl = renderer.getContext();
-    const isSoftwareGl = detectSoftwareWebGL(gl);
+    const glCap = detectWebGLCapability(gl);
+    const isSoftwareGl = glCap.isSoftwareGl;
+    const isLowSpecDevice = envHint.isLowSpec || glCap.isSoftwareGl || glCap.isLowEndGpu;
 
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    const getEffectivePixelRatio = (mode: SceneQualityMode) => {
+      if (isSoftwareGl || mode === 'low') return 1;
+      return Math.min(window.devicePixelRatio || 1, 2);
+    };
+
+    renderer.setPixelRatio(getEffectivePixelRatio(propsRef.current.qualityMode));
     renderer.setSize(mount.clientWidth || 1280, mount.clientHeight || 720);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.toneMappingExposure = 1.06;
+    renderer.shadowMap.enabled = !isSoftwareGl && !initialLow;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     mount.appendChild(renderer.domElement);
 
-    // 2. 场景与天空雾效
+    // 2. 场景、蓝天白云穹顶与天际融合雾效
     const scene = new THREE.Scene();
-    const skyHorizonColor = new THREE.Color('#14283d');
-    scene.background = skyHorizonColor;
-    scene.fog = new THREE.FogExp2('#162c42', 0.0048);
+    const horizonFogColor = new THREE.Color('#d2eaf8');
+    scene.background = horizonFogColor;
+    // 线性雾：105m 内生态场区清澈锐利，105~335m 远山平滑消融于蓝天地平线薄雾中
+    scene.fog = new THREE.Fog('#d2eaf8', 108, 335);
 
-    // PMREM 环境贴图
+    const sunDir = new THREE.Vector3(48, 56, 36).normalize();
+    const { mesh: skyDome, material: skyMat, geometry: skyGeo } = createSkyDomeMesh(sunDir);
+    scene.add(skyDome);
+
+    // PMREM 环境贴图（仅标准高画质启用，低配模式自动卸载以降低显卡带宽消耗）
     const pmrem = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
     const envRT = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envRT.texture;
     roomEnv.dispose();
+    scene.environment = initialLow || isSoftwareGl ? null : envRT.texture;
 
-    // 3. 相机与 OrbitControls
+    // 资源释放跟踪列表
+    const disposables: Array<{ dispose: () => void }> = [envRT, pmrem, skyMat, skyGeo];
+    const track = <T extends { dispose: () => void }>(item: T): T => {
+      disposables.push(item);
+      return item;
+    };
+
+    // 3. 相机与 OrbitControls（根据视口宽高比自动协调默认视距，确保与四周 HUD 黄金比例契合）
+    const getResponsiveFov = (w: number, h: number) => {
+      const aspect = w / Math.max(1, h);
+      if (aspect < 1.35) return 50;
+      if (aspect > 2.1) return 40;
+      return 45;
+    };
+
     const width = mount.clientWidth || 1280;
     const height = mount.clientHeight || 720;
-    const camera = new THREE.PerspectiveCamera(44, width / height, 0.5, 420);
-    camera.position.set(0, 56, 48);
+    const camera = new THREE.PerspectiveCamera(getResponsiveFov(width, height), width / height, 0.6, 520);
+    // 初始优雅俯仰角：既完整展示养殖场核心布局，又在画面上方呈现约 1/3 的通透蓝天白云
+    camera.position.set(0, 38, 56);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 0, -2);
-    controls.enableDamping = !isSoftwareGl;
-    controls.dampingFactor = 0.07;
-    controls.minDistance = 20;
-    controls.maxDistance = 118;
+    controls.target.set(0, 1.5, -4);
+    controls.enableDamping = !isSoftwareGl && !initialLow;
+    controls.dampingFactor = 0.065;
+    controls.minDistance = 18;
+    controls.maxDistance = 115;
     controls.minPolarAngle = 0.22;
-    controls.maxPolarAngle = Math.PI / 2.25;
+    // 允许低角度平视蓝天白云与远山融合天际线，同时防止穿地
+    controls.maxPolarAngle = Math.PI / 2.09;
     controls.panSpeed = 0.85;
-    controls.rotateSpeed = 0.7;
+    controls.rotateSpeed = 0.68;
     controls.update();
 
-    // 区分拖拽与背景点击
+    // 自动巡航闭合样条轨迹（丝滑环绕：南门全景 → 东南天际线 → 东侧茶山 → 后山放牧群 → 西南隔离舍）
+    const cruisePosCurve = new THREE.CatmullRomCurve3(
+      [
+        new THREE.Vector3(0, 38, 56),
+        new THREE.Vector3(44, 27, 38),
+        new THREE.Vector3(54, 29, -8),
+        new THREE.Vector3(32, 33, -44),
+        new THREE.Vector3(-28, 31, -40),
+        new THREE.Vector3(-48, 26, 18),
+      ],
+      true,
+      'centripetal'
+    );
+    const cruiseTargetCurve = new THREE.CatmullRomCurve3(
+      [
+        new THREE.Vector3(0, 1.5, -4),
+        new THREE.Vector3(-2, 3.0, -7),
+        new THREE.Vector3(-4, 3.5, -12),
+        new THREE.Vector3(-2, 2.5, -4),
+        new THREE.Vector3(2, 2.5, -6),
+        new THREE.Vector3(0, 2.0, -3),
+      ],
+      true,
+      'centripetal'
+    );
+    let cruiseT = 0;
+    const cruisePosTmp = new THREE.Vector3();
+    const cruiseTargetTmp = new THREE.Vector3();
+
+    // 用户拖拽/滚轮时自动停止巡航与预设插值，绝不抢占操作权
     let pointerDownPos = { x: 0, y: 0 };
+    const stopAutoNavigation = () => {
+      cameraGoalRef.current.active = false;
+      if (propsRef.current.autoCruise) {
+        propsRef.current.onAutoCruiseStop?.();
+      }
+    };
     const onPointerDown = (e: PointerEvent) => {
       pointerDownPos = { x: e.clientX, y: e.clientY };
-      cameraGoalRef.current.active = false;
+      stopAutoNavigation();
+    };
+    const onWheel = () => {
+      stopAutoNavigation();
     };
     const onPointerUp = (e: PointerEvent) => {
       const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
@@ -451,6 +779,7 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: true });
 
     // WebGL 上下文丢失恢复监听
     const onContextLost = (e: Event) => {
@@ -463,122 +792,194 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
-    // 4. 照明系统（暖阳主光 + 冷天空半球补光）
-    const hemiLight = new THREE.HemisphereLight('#9ec7ec', '#223620', 0.92);
+    // 4. 晴日自然照明系统（蓝天半球补光 + 明媚暖阳主光 + 山林背光轮廓）
+    const hemiLight = new THREE.HemisphereLight('#bfe4ff', '#4b683b', 1.15);
     scene.add(hemiLight);
 
-    const sunLight = new THREE.DirectionalLight('#fff2da', 1.85);
-    sunLight.position.set(36, 58, 32);
+    const sunLight = new THREE.DirectionalLight('#fff7e8', 2.15);
+    sunLight.position.set(48, 56, 36);
     if (!isSoftwareGl) {
-      sunLight.castShadow = true;
+      sunLight.castShadow = !initialLow;
       sunLight.shadow.mapSize.set(1024, 1024);
       sunLight.shadow.camera.near = 10;
-      sunLight.shadow.camera.far = 160;
-      sunLight.shadow.camera.left = -52;
-      sunLight.shadow.camera.right = 52;
-      sunLight.shadow.camera.top = 52;
-      sunLight.shadow.camera.bottom = -52;
-      sunLight.shadow.bias = -0.0008;
+      sunLight.shadow.camera.far = 175;
+      sunLight.shadow.camera.left = -56;
+      sunLight.shadow.camera.right = 56;
+      sunLight.shadow.camera.top = 56;
+      sunLight.shadow.camera.bottom = -56;
+      sunLight.shadow.bias = -0.0007;
     }
     scene.add(sunLight);
 
-    const rimLight = new THREE.DirectionalLight('#5eead4', 0.35);
-    rimLight.position.set(-40, 22, -45);
+    const rimLight = new THREE.DirectionalLight('#93d5ff', 0.42);
+    rimLight.position.set(-46, 26, -42);
     scene.add(rimLight);
 
-    // 资源释放跟踪列表
-    const disposables: Array<{ dispose: () => void }> = [envRT, pmrem];
-    const track = <T extends { dispose: () => void }>(item: T): T => {
-      disposables.push(item);
-      return item;
+    // 5. 构建一体化广域连绵山地地形（从核心鹿场无缝延伸至 340m 远山天际，彻底消除矩形边角）
+    const buildTerrainMesh = (size: number, segs: number) => {
+      const geo = track(new THREE.PlaneGeometry(size, size, segs, segs));
+      geo.rotateX(-Math.PI / 2);
+
+      const posAttr = geo.attributes.position;
+      const colors = new Float32Array(posAttr.count * 3);
+      const colForest = new THREE.Color('#47752e');
+      const colDeepForest = new THREE.Color('#2f551f');
+      const colTeaTerrace = new THREE.Color('#5a8a38');
+      const colYardSand = new THREE.Color('#d9c0b0');
+      const colCourtyardGrass = new THREE.Color('#779b47');
+      const colDistantRidge = new THREE.Color('#5f8772');
+      const colHorizonMist = new THREE.Color('#a8cce0');
+      const colTemp = new THREE.Color();
+
+      for (let i = 0; i < posAttr.count; i++) {
+        const vx = posAttr.getX(i);
+        const vz = posAttr.getZ(i);
+        const vy = getTerrainHeight(vx, vz);
+        posAttr.setY(i, vy);
+
+        const dist = Math.hypot(vx, vz);
+        const inSandPlateau =
+          vx > -27.5 &&
+          vx < 27.5 &&
+          vz > -22 &&
+          vz < 25.5 &&
+          !(vx > 11 && vz < -10) &&
+          !(vx < -14 && vz > 14);
+
+        if (inSandPlateau) {
+          const grain = Math.sin(vx * 0.9) * Math.cos(vz * 0.9) * 0.025;
+          colTemp.copy(colYardSand).offsetHSL(0, 0, grain);
+        } else {
+          const terraceBand = Math.sin(vy * 1.15 + vx * 0.065) * 0.5 + 0.5;
+          colTemp.copy(colForest).lerp(colDeepForest, terraceBand * 0.48);
+          if (vz < -15 && Math.abs(vx) < 34 && dist < 82) {
+            colTemp.lerp(colTeaTerrace, 0.42);
+          }
+          if (vy < 1.0 && dist < 44) {
+            colTemp.lerp(colCourtyardGrass, 0.35);
+          }
+          // 空气透视着色：随距离由翠绿渐变为青黛远山与晴雾蓝，与地平线天光融为一体
+          if (dist > 78) {
+            const ridgeBlend = Math.min(1, (dist - 78) / 110);
+            colTemp.lerp(colDistantRidge, ridgeBlend * 0.65);
+          }
+          if (dist > 175) {
+            const mistBlend = Math.min(1, (dist - 175) / 145);
+            colTemp.lerp(colHorizonMist, mistBlend * 0.72);
+          }
+        }
+        colors[i * 3] = colTemp.r;
+        colors[i * 3 + 1] = colTemp.g;
+        colors[i * 3 + 2] = colTemp.b;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geo.computeVertexNormals();
+
+      const mat = track(
+        new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.9,
+          metalness: 0.02,
+        })
+      );
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.receiveShadow = true;
+      return mesh;
     };
 
-    // 5. 构建起伏山地地形（顶点着色混合：林地绿、茶山梯田纹、沙土庭院、硬化环道）
-    const terrainW = 152;
-    const terrainD = 122;
-    const segX = 110;
-    const segZ = 90;
-    const terrainGeo = track(new THREE.PlaneGeometry(terrainW, terrainD, segX, segZ));
-    terrainGeo.rotateX(-Math.PI / 2);
+    // 核心精细地形（164x164 高细节）+ 广域延展群山地形（640x640 低细分无缝承接外围）
+    const coreTerrain = buildTerrainMesh(164, isLowSpecDevice ? 72 : 112);
+    scene.add(coreTerrain);
 
-    const posAttr = terrainGeo.attributes.position;
-    const colors = new Float32Array(posAttr.count * 3);
-    const colForest = new THREE.Color('#3b6226');
-    const colDeepForest = new THREE.Color('#274719');
-    const colTeaTerrace = new THREE.Color('#4a722d');
-    const colYardSand = new THREE.Color('#cfb3a4');
-    const colCourtyardGrass = new THREE.Color('#6a8b3d');
-    const colTemp = new THREE.Color();
+    const outerTerrain = buildTerrainMesh(640, isLowSpecDevice ? 48 : 76);
+    outerTerrain.position.y = -0.18;
+    outerTerrain.receiveShadow = false;
+    scene.add(outerTerrain);
 
-    for (let i = 0; i < posAttr.count; i++) {
-      const vx = posAttr.getX(i);
-      const vz = posAttr.getZ(i);
-      const vy = getTerrainHeight(vx, vz);
-      posAttr.setY(i, vy);
+    // 5.5 立体漂浮白云群（多组蓬松云团环绕高空，自然微风飘动）
+    const cloudGroup = new THREE.Group();
+    scene.add(cloudGroup);
+    const cloudTex = track(createFluffyCloudTexture());
 
-      // 判定是否在中央鹿场沙土坪内（参考图中略带斜角的浅棕沙土平台）
-      const inSandPlateau =
-        vx > -27.5 &&
-        vx < 27.5 &&
-        vz > -22 &&
-        vz < 25.5 &&
-        !(vx > 11 && vz < -10) &&
-        !(vx < -14 && vz > 14);
+    const cloudClusters: Array<{
+      group: THREE.Group;
+      speed: number;
+      baseY: number;
+      phase: number;
+      highOnly: boolean;
+    }> = [];
 
-      if (inSandPlateau) {
-        // 沙土地略带细腻变化
-        const grain = (Math.sin(vx * 0.9) * Math.cos(vz * 0.9)) * 0.03;
-        colTemp.copy(colYardSand).offsetHSL(0, 0, grain);
-      } else {
-        // 后山茶田与森林高度/梯田色带
-        const terraceBand = Math.sin(vy * 1.4 + vx * 0.08) * 0.5 + 0.5;
-        colTemp.copy(colForest).lerp(colDeepForest, terraceBand * 0.55);
-        if (vz < -15 && Math.abs(vx) < 28) {
-          colTemp.lerp(colTeaTerrace, 0.45);
-        }
-        if (vy < 0.8 && Math.abs(vx) < 34) {
-          colTemp.lerp(colCourtyardGrass, 0.35);
-        }
+    let cloudSeed = 919;
+    const cloudRand = () => {
+      cloudSeed = (cloudSeed * 16807) % 2147483647;
+      return (cloudSeed - 1) / 2147483646;
+    };
+
+    const cloudDefinitions = 20;
+    for (let i = 0; i < cloudDefinitions; i++) {
+      const cluster = new THREE.Group();
+      const angle = (i / cloudDefinitions) * Math.PI * 2 + (cloudRand() - 0.5) * 0.25;
+      const radius = 82 + cloudRand() * 145;
+      const cx = Math.cos(angle) * radius;
+      const cz = Math.sin(angle) * radius - 18; // 稍微偏北让默认前景能看见丰富白云
+      const cy = 36 + cloudRand() * 32;
+
+      const puffCount = 3 + Math.floor(cloudRand() * 3);
+      for (let p = 0; p < puffCount; p++) {
+        const spriteMat = track(
+          new THREE.SpriteMaterial({
+            map: cloudTex,
+            color: new THREE.Color('#ffffff'),
+            transparent: true,
+            opacity: 0.68 + cloudRand() * 0.22,
+            depthWrite: false,
+            fog: true,
+          })
+        );
+        const sprite = new THREE.Sprite(spriteMat);
+        const scaleW = 24 + cloudRand() * 28;
+        const scaleH = scaleW * (0.48 + cloudRand() * 0.16);
+        sprite.scale.set(scaleW, scaleH, 1);
+        sprite.position.set(
+          (p - (puffCount - 1) / 2) * (9 + cloudRand() * 6),
+          (cloudRand() - 0.35) * 4.5,
+          (cloudRand() - 0.5) * 10
+        );
+        cluster.add(sprite);
       }
-      colors[i * 3] = colTemp.r;
-      colors[i * 3 + 1] = colTemp.g;
-      colors[i * 3 + 2] = colTemp.b;
-    }
-    terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    terrainGeo.computeVertexNormals();
 
-    const terrainMat = track(
-      new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.92,
-        metalness: 0.02,
-      })
-    );
-    const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
-    terrainMesh.receiveShadow = true;
-    scene.add(terrainMesh);
+      cluster.position.set(cx, cy, cz);
+      const highOnly = i % 2 === 1;
+      cluster.visible = !(initialLow && highOnly);
+      cloudGroup.add(cluster);
+      cloudClusters.push({
+        group: cluster,
+        speed: 0.55 + cloudRand() * 0.85,
+        baseY: cy,
+        phase: cloudRand() * Math.PI * 2,
+        highOnly,
+      });
+    }
 
     // 6. 场内硬化路网、草坪垫块、主走道与南侧322国道
-    const roadMat = track(new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.86 }));
-    const asphaltMat = track(new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.82 }));
+    const roadMat = track(new THREE.MeshStandardMaterial({ color: '#a8b0ba', roughness: 0.85 }));
+    const asphaltMat = track(new THREE.MeshStandardMaterial({ color: '#3b495c', roughness: 0.82 }));
     const yellowLineMat = track(new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.55 }));
-    const lawnMat = track(new THREE.MeshStandardMaterial({ color: '#6b8c42', roughness: 0.9 }));
-    const pathMat = track(new THREE.MeshStandardMaterial({ color: '#dfd0c2', roughness: 0.88 }));
+    const lawnMat = track(new THREE.MeshStandardMaterial({ color: '#759a47', roughness: 0.88 }));
+    const pathMat = track(new THREE.MeshStandardMaterial({ color: '#e5d8ca', roughness: 0.86 }));
 
-    // 场内草坪地块（参考图中央偏右内院草坪）
     const innerLawnGeo = track(new THREE.BoxGeometry(10.5, 0.08, 12.5));
     const innerLawn = new THREE.Mesh(innerLawnGeo, lawnMat);
     innerLawn.position.set(3.2, 0.05, -0.5);
     innerLawn.receiveShadow = true;
     scene.add(innerLawn);
 
-    // 中心环道与北向主走道
     const ringPathParts: Array<[number, number, number, number]> = [
-      [-1.5, -16.8, 28, 1.8], // 北横道
-      [-15, -2.5, 1.8, 28],   // 西纵道
-      [12.5, -2.5, 1.8, 28],  // 东纵道
-      [-1.5, 11.2, 28, 1.8],  // 南横道
-      [-4.6, -20.5, 3.0, 9.5], // 通道识别主走道（通往后山）
+      [-1.5, -16.8, 28, 1.8],
+      [-15, -2.5, 1.8, 28],
+      [12.5, -2.5, 1.8, 28],
+      [-1.5, 11.2, 28, 1.8],
+      [-4.6, -20.5, 3.0, 9.5],
     ];
     ringPathParts.forEach(([px, pz, pw, pd]) => {
       const geo = track(new THREE.BoxGeometry(pw, 0.09, pd));
@@ -588,7 +989,6 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
       scene.add(mesh);
     });
 
-    // 南大门进场道路与 G322 国道
     const gateRoadGeo = track(new THREE.BoxGeometry(4.2, 0.1, 18));
     const gateRoad = new THREE.Mesh(gateRoadGeo, roadMat);
     gateRoad.position.set(-4.6, 0.06, 20.5);
@@ -596,31 +996,30 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     scene.add(gateRoad);
 
     const g322Curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-72, 0.14, 33),
+      new THREE.Vector3(-82, 0.14, 33.4),
       new THREE.Vector3(-25, 0.14, 31.2),
       new THREE.Vector3(20, 0.14, 29.8),
-      new THREE.Vector3(72, 0.14, 28),
+      new THREE.Vector3(82, 0.14, 27.6),
     ]);
-    const g322Geo = track(new THREE.TubeGeometry(g322Curve, 40, 2.2, 4, false));
+    const g322Geo = track(new THREE.TubeGeometry(g322Curve, 44, 2.2, 4, false));
     g322Geo.scale(1, 0.06, 1);
     const g322Mesh = new THREE.Mesh(g322Geo, asphaltMat);
     g322Mesh.receiveShadow = true;
     scene.add(g322Mesh);
 
-    const g322CenterGeo = track(new THREE.TubeGeometry(g322Curve, 40, 0.14, 4, false));
+    const g322CenterGeo = track(new THREE.TubeGeometry(g322Curve, 44, 0.14, 4, false));
     g322CenterGeo.scale(1, 0.15, 1);
     const g322Center = new THREE.Mesh(g322CenterGeo, yellowLineMat);
     g322Center.position.y = 0.08;
     scene.add(g322Center);
 
     // 7. 养殖场标准化建筑群（1-4号鹿舍 + 饲料/办公楼 + 围墙 + 通道识别龙门架）
-    const wallMat = track(new THREE.MeshStandardMaterial({ color: '#ddd0c4', roughness: 0.78 }));
-    const roofMat = track(new THREE.MeshStandardMaterial({ color: '#5c2622', roughness: 0.65, metalness: 0.12 }));
-    const trimMat = track(new THREE.MeshStandardMaterial({ color: '#47342e', roughness: 0.72 }));
-    const windowMat = track(new THREE.MeshStandardMaterial({ color: '#1e3a5f', roughness: 0.3, metalness: 0.45 }));
-    const fenceWallMat = track(new THREE.MeshStandardMaterial({ color: '#c4b6a8', roughness: 0.82 }));
+    const wallMat = track(new THREE.MeshStandardMaterial({ color: '#ebe2d8', roughness: 0.76 }));
+    const roofMat = track(new THREE.MeshStandardMaterial({ color: '#6b2c26', roughness: 0.62, metalness: 0.12 }));
+    const trimMat = track(new THREE.MeshStandardMaterial({ color: '#4d3932', roughness: 0.72 }));
+    const windowMat = track(new THREE.MeshStandardMaterial({ color: '#1f446e', roughness: 0.26, metalness: 0.45 }));
+    const fenceWallMat = track(new THREE.MeshStandardMaterial({ color: '#cfc3b6', roughness: 0.82 }));
 
-    // 1号种公鹿舍（北排左侧）
     const barn1 = createBarnGroup({
       width: 11.2,
       depth: 4.4,
@@ -634,7 +1033,6 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     barn1.position.set(-10.2, 0, -11.5);
     scene.add(barn1);
 
-    // 2号繁育母鹿舍（北排右侧）
     const barn2 = createBarnGroup({
       width: 12.2,
       depth: 4.4,
@@ -648,7 +1046,6 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     barn2.position.set(3.8, 0, -11.5);
     scene.add(barn2);
 
-    // 3号优质育成鹿舍（西侧中排）
     const barn3 = createBarnGroup({
       width: 9.2,
       depth: 4.2,
@@ -662,7 +1059,6 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     barn3.position.set(-9.5, 0, -1.8);
     scene.add(barn3);
 
-    // 4号健康观察与隔离舍（南排左侧带围栏区域）
     const barn4 = createBarnGroup({
       width: 8.6,
       depth: 3.8,
@@ -676,7 +1072,6 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     barn4.position.set(2.5, 0, 5.2);
     scene.add(barn4);
 
-    // 南侧综合办公与饲料库房
     const officeBarn = createBarnGroup({
       width: 9.8,
       depth: 3.8,
@@ -690,7 +1085,6 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     officeBarn.position.set(5.2, 0, 14.5);
     scene.add(officeBarn);
 
-    // 围栏墙体与隔离区分隔矮墙
     const fenceSegments: Array<[number, number, number, number, number]> = [
       [-15.8, -5.0, 0.28, 12.5, 0.9],
       [-4.2, -5.0, 0.28, 12.5, 0.9],
@@ -709,12 +1103,12 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
       scene.add(fMesh);
     });
 
-    // 通道识别器龙门架（位于北侧主走道）
+    // 通道识别器龙门架
     const gantryGroup = new THREE.Group();
     const [gx, gz] = mapPercentToWorldXZ(46, 26.5);
-    const gantryMat = track(new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.35, metalness: 0.6 }));
+    const gantryMat = track(new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.35, metalness: 0.55 }));
     const gantryScreenMat = track(
-      new THREE.MeshStandardMaterial({ color: '#06b6d4', emissive: '#0891b2', emissiveIntensity: 0.7 })
+      new THREE.MeshStandardMaterial({ color: '#06b6d4', emissive: '#0891b2', emissiveIntensity: 0.65 })
     );
     const pillarGeo = track(new THREE.BoxGeometry(0.28, 3.2, 0.28));
     [-1.4, 1.4].forEach((offsetX) => {
@@ -734,7 +1128,7 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     gantryGroup.position.set(gx, getTerrainHeight(gx, gz), gz);
     scene.add(gantryGroup);
 
-    // 8. 实例化松树林（InstancedMesh 树干 + 双层圆锥树冠，呼应参考图满山翠绿林木）
+    // 8. 实例化松树林（支持低配模式即时减少渲染实例数，无缝过渡至远山林海）
     const treePositions: Array<{ x: number; y: number; z: number; scale: number; shade: number }> = [];
     let seed = 137;
     const rand = () => {
@@ -742,11 +1136,10 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
       return (seed - 1) / 2147483646;
     };
 
-    for (let i = 0; i < 420; i++) {
-      const tx = (rand() - 0.5) * 138;
-      const tz = (rand() - 0.5) * 108;
+    for (let i = 0; i < 480; i++) {
+      const tx = (rand() - 0.5) * 162;
+      const tz = (rand() - 0.5) * 136;
 
-      // 避开中央沙土坪、公路和进场道路
       const inCentralCompound = tx > -28 && tx < 28 && tz > -23 && tz < 25;
       const onG322Road = tz > 26 && tz < 36;
       const onWestRoad = tx < -36 && tx > -43 && tz > 5;
@@ -757,24 +1150,24 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
         x: tx,
         y: ty,
         z: tz,
-        scale: 0.72 + rand() * 0.7,
+        scale: 0.72 + rand() * 0.75,
         shade: rand(),
       });
     }
 
     const trunkGeo = track(new THREE.CylinderGeometry(0.14, 0.22, 1.3, 6));
-    const trunkMat = track(new THREE.MeshStandardMaterial({ color: '#4a3525', roughness: 0.9 }));
-    const foliageLowerGeo = track(new THREE.ConeGeometry(1.15, 2.5, 7));
-    const foliageUpperGeo = track(new THREE.ConeGeometry(0.82, 2.0, 7));
+    const trunkMat = track(new THREE.MeshStandardMaterial({ color: '#4d3826', roughness: 0.9 }));
+    const foliageLowerGeo = track(new THREE.ConeGeometry(1.18, 2.5, 7));
+    const foliageUpperGeo = track(new THREE.ConeGeometry(0.84, 2.0, 7));
     const foliageMat = track(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85 }));
 
-    const treeCount = treePositions.length;
-    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-    const foliageLowerInst = new THREE.InstancedMesh(foliageLowerGeo, foliageMat, treeCount);
-    const foliageUpperInst = new THREE.InstancedMesh(foliageUpperGeo, foliageMat, treeCount);
+    const maxTreeCount = treePositions.length;
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, maxTreeCount);
+    const foliageLowerInst = new THREE.InstancedMesh(foliageLowerGeo, foliageMat, maxTreeCount);
+    const foliageUpperInst = new THREE.InstancedMesh(foliageUpperGeo, foliageMat, maxTreeCount);
     if (!isSoftwareGl) {
-      foliageLowerInst.castShadow = true;
-      foliageUpperInst.castShadow = true;
+      foliageLowerInst.castShadow = !initialLow;
+      foliageUpperInst.castShadow = !initialLow;
     }
 
     const dummy = new THREE.Object3D();
@@ -794,15 +1187,20 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
       dummy.updateMatrix();
       foliageUpperInst.setMatrixAt(idx, dummy.matrix);
 
-      treeColor.setHSL(0.28 + tp.shade * 0.05, 0.56, 0.19 + tp.shade * 0.1);
+      treeColor.setHSL(0.28 + tp.shade * 0.05, 0.54, 0.23 + tp.shade * 0.11);
       foliageLowerInst.setColorAt(idx, treeColor);
-      foliageUpperInst.setColorAt(idx, treeColor.clone().offsetHSL(0, 0, 0.05));
+      foliageUpperInst.setColorAt(idx, treeColor.clone().offsetHSL(0, 0, 0.06));
     });
     trunkInst.instanceMatrix.needsUpdate = true;
     foliageLowerInst.instanceMatrix.needsUpdate = true;
     foliageUpperInst.instanceMatrix.needsUpdate = true;
     if (foliageLowerInst.instanceColor) foliageLowerInst.instanceColor.needsUpdate = true;
     if (foliageUpperInst.instanceColor) foliageUpperInst.instanceColor.needsUpdate = true;
+
+    const initialTreeCount = initialLow ? Math.floor(maxTreeCount * 0.45) : maxTreeCount;
+    trunkInst.count = initialTreeCount;
+    foliageLowerInst.count = initialTreeCount;
+    foliageUpperInst.count = initialTreeCount;
     scene.add(trunkInst, foliageLowerInst, foliageUpperInst);
 
     // 9. 区域层：基站半透明覆盖圈 + 4号隔离舍红色立体线框 + 后山边界围栏
@@ -811,14 +1209,14 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
 
     const discGeo = track(new THREE.CircleGeometry(1, 36));
     discGeo.rotateX(-Math.PI / 2);
-    const ringGeo = track(new THREE.RingGeometry(0.96, 1.0, 36));
+    const ringGeo = track(new THREE.RingGeometry(0.95, 1.0, 36));
     ringGeo.rotateX(-Math.PI / 2);
 
     const statusColorHex: Record<BaseStationZone['statusColor'], string> = {
-      cyan: '#22d3ee',
-      emerald: '#34d399',
-      amber: '#fb923c',
-      rose: '#fb7185',
+      cyan: '#06b6d4',
+      emerald: '#10b981',
+      amber: '#f59e0b',
+      rose: '#f43f5e',
     };
 
     const pulseRings: THREE.Mesh[] = [];
@@ -832,7 +1230,7 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
         new THREE.MeshBasicMaterial({
           color: colorHex,
           transparent: true,
-          opacity: 0.14,
+          opacity: 0.16,
           depthWrite: false,
           polygonOffset: true,
           polygonOffsetFactor: -1,
@@ -847,7 +1245,7 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
         new THREE.MeshBasicMaterial({
           color: colorHex,
           transparent: true,
-          opacity: 0.45,
+          opacity: 0.55,
           depthWrite: false,
         })
       );
@@ -858,7 +1256,6 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
       pulseRings.push(border);
     });
 
-    // 参考图中的红色3D线框隔离预警框（4号观察隔离舍西侧围栏区）
     const alertBoxGeo = track(new THREE.BoxGeometry(9.4, 3.2, 6.2));
     const alertEdges = track(new THREE.EdgesGeometry(alertBoxGeo));
     const alertLineMat = track(new THREE.LineBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.92 }));
@@ -866,7 +1263,6 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     alertWireframe.position.set(-9.5, 1.65, 7.9);
     regionGroup.add(alertWireframe);
 
-    // 后山放牧外围电子围栏线
     const mountainFencePts = [
       mapPercentToWorldXZ(22, 27),
       mapPercentToWorldXZ(33, 12),
@@ -879,20 +1275,20 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     ].map(([mx, mz]) => new THREE.Vector3(mx, getTerrainHeight(mx, mz) + 0.35, mz));
     const mountainFenceGeo = track(new THREE.BufferGeometry().setFromPoints(mountainFencePts));
     const mountainFenceMat = track(
-      new THREE.LineBasicMaterial({ color: '#34d399', transparent: true, opacity: 0.72 })
+      new THREE.LineBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.85 })
     );
     const mountainFenceLine = new THREE.LineLoop(mountainFenceGeo, mountainFenceMat);
     regionGroup.add(mountainFenceLine);
 
-    // 10. 物理 3D 基站立柱与摄像头立杆（接地支撑投影锚点）
+    // 10. 物理 3D 基站立柱与摄像头立杆
     const poleGeo = track(new THREE.CylinderGeometry(0.1, 0.14, 3.6, 8));
-    const poleMat = track(new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.65, roughness: 0.35 }));
+    const poleMat = track(new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.55, roughness: 0.35 }));
     const beaconGeo = track(new THREE.SphereGeometry(0.24, 10, 10));
     const bsBeaconMat = track(
       new THREE.MeshStandardMaterial({ color: '#f97316', emissive: '#ea580c', emissiveIntensity: 0.7 })
     );
     const camBeaconMat = track(
-      new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.65 })
+      new THREE.MeshStandardMaterial({ color: '#0ea5e9', emissive: '#0284c7', emissiveIntensity: 0.65 })
     );
 
     const deviceAnchors = new Map<string, THREE.Vector3>();
@@ -928,14 +1324,14 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
 
     deviceAnchors.set('passage', new THREE.Vector3(gx, getTerrainHeight(gx, gz) + 3.8, gz));
 
-    // 11. 鹿群三维模型组（场内代表 + 后山放牧鹿群，呼应参考图中可爱的立体梅花鹿集群）
+    // 11. 鹿群三维模型组
     const deerLayerGroup = new THREE.Group();
     scene.add(deerLayerGroup);
 
-    const coatMat = track(new THREE.MeshStandardMaterial({ color: '#b47449', roughness: 0.82 }));
-    const bellyMat = track(new THREE.MeshStandardMaterial({ color: '#ead8c5', roughness: 0.85 }));
-    const antlerMat = track(new THREE.MeshStandardMaterial({ color: '#d6c3a5', roughness: 0.6 }));
-    const spotMat = track(new THREE.MeshStandardMaterial({ color: '#f8efe4', roughness: 0.8 }));
+    const coatMat = track(new THREE.MeshStandardMaterial({ color: '#b9784c', roughness: 0.8 }));
+    const bellyMat = track(new THREE.MeshStandardMaterial({ color: '#efe0ce', roughness: 0.85 }));
+    const antlerMat = track(new THREE.MeshStandardMaterial({ color: '#d8c5a8', roughness: 0.6 }));
+    const spotMat = track(new THREE.MeshStandardMaterial({ color: '#fbf3e8', roughness: 0.8 }));
 
     const animatedDeerNodes: Array<{
       group: THREE.Group;
@@ -966,7 +1362,6 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
       deerAnchors.set(`deer:${d.id}`, new THREE.Vector3(dx, dy + 1.5, dz));
     });
 
-    // 后山放牧点补充2组立体鹿群（对应参考图中后山北脊与东南坡鹿群）
     const mountainHerdSpots: Array<[number, number, boolean, number]> = [
       [48, 12.5, true, 0.3],
       [49.5, 13.6, false, -0.5],
@@ -1000,7 +1395,7 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     ]);
     const trackTubeGeo = track(new THREE.TubeGeometry(trackCurve, 36, 0.22, 6, false));
     const trackTubeMat = track(
-      new THREE.MeshBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.85 })
+      new THREE.MeshBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.88 })
     );
     const trackMesh = new THREE.Mesh(trackTubeGeo, trackTubeMat);
     trackMesh.visible = false;
@@ -1014,11 +1409,51 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     trackerBall.visible = false;
     scene.add(trackerBall);
 
-    // ResizeObserver 自适应画布尺寸
+    // 实时画质热切换函数（无需重启 WebGL）
+    const applyQualityMode = (mode: SceneQualityMode) => {
+      const isLow = mode === 'low';
+      renderer.setPixelRatio(getEffectivePixelRatio(mode));
+      renderer.shadowMap.enabled = !isSoftwareGl && !isLow;
+      sunLight.castShadow = !isSoftwareGl && !isLow;
+      scene.environment = isLow || isSoftwareGl ? null : envRT.texture;
+      controls.enableDamping = !isSoftwareGl && !isLow;
+      skyMat.uniforms.uCloudIntensity.value = isLow ? 0.55 : 1.0;
+
+      const targetTreeCount = isLow ? Math.floor(maxTreeCount * 0.45) : maxTreeCount;
+      trunkInst.count = targetTreeCount;
+      foliageLowerInst.count = targetTreeCount;
+      foliageUpperInst.count = targetTreeCount;
+      foliageLowerInst.castShadow = !isSoftwareGl && !isLow;
+      foliageUpperInst.castShadow = !isSoftwareGl && !isLow;
+
+      cloudClusters.forEach((c) => {
+        c.group.visible = !(isLow && c.highOnly);
+      });
+
+      if (mount) {
+        renderer.setSize(mount.clientWidth || 1280, mount.clientHeight || 720);
+      }
+    };
+    applyQualityRef.current = applyQualityMode;
+
+    // 首次汇报设备硬件能力检测结果
+    propsRef.current.onPerformanceReport?.({
+      fps: 60,
+      isLowSpecDevice,
+      rendererName: glCap.rendererName,
+      reason: glCap.isSoftwareGl
+        ? '检测到软件渲染器'
+        : glCap.isLowEndGpu
+        ? '检测到集成低功耗显卡'
+        : envHint.reason,
+    });
+
+    // ResizeObserver 自适应画布尺寸与视场角
     const handleResize = () => {
       if (!mount) return;
       const w = mount.clientWidth || 1280;
       const h = mount.clientHeight || 720;
+      camera.fov = getResponsiveFov(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -1041,14 +1476,16 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
       };
     };
 
-    // 13. 渲染循环（软件 GL 自适应步频调度 + GPU rAF）
+    // 13. 渲染循环（支持低配限帧降耗、自动巡航、白云漂浮、实时 FPS 监测）
     let rafId = 0;
     let disposed = false;
     let simTime = 0;
-    let lastTime = performance.now();
+    let lastRenderTime = performance.now();
     let lastUiSync = 0;
+    let fpsFrames = 0;
+    let fpsWindowStart = performance.now();
 
-    const afterDraw = (cb: () => void) => {
+    const scheduleNext = (cb: () => void) => {
       if (isSoftwareGl && typeof (gl as WebGL2RenderingContext).fenceSync === 'function') {
         const gl2 = gl as WebGL2RenderingContext;
         const fence = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -1059,7 +1496,7 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
             gl2.deleteSync(fence);
             setTimeout(() => {
               if (!disposed) cb();
-            }, 80);
+            }, 64);
           } else {
             setTimeout(poll, 16);
           }
@@ -1073,11 +1510,44 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     const tick = () => {
       if (disposed) return;
       const now = performance.now();
-      const dt = Math.min(0.1, (now - lastTime) / 1000);
-      lastTime = now;
+      const cur = propsRef.current;
+      const isLow = cur.qualityMode === 'low';
+
+      // 低配流畅模式限流 ~30fps，显著降低核显/老旧电脑 CPU 与 GPU 负载
+      const minInterval = isLow ? 32 : 0;
+      if (minInterval > 0 && now - lastRenderTime < minInterval) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
+      const dt = Math.min(0.1, (now - lastRenderTime) / 1000);
+      lastRenderTime = now;
       simTime += dt;
 
-      const cur = propsRef.current;
+      // 实时 FPS 滑动采样（每 2 秒向外部同步一次）
+      fpsFrames += 1;
+      if (now - fpsWindowStart >= 2000) {
+        const measuredFps = Math.round((fpsFrames * 1000) / (now - fpsWindowStart));
+        fpsFrames = 0;
+        fpsWindowStart = now;
+        cur.onPerformanceReport?.({
+          fps: measuredFps,
+          isLowSpecDevice,
+          rendererName: glCap.rendererName,
+        });
+      }
+
+      // 天空卷云时间推进 + 立体白云缓速飘动
+      skyMat.uniforms.uTime.value = simTime;
+      for (let i = 0; i < cloudClusters.length; i++) {
+        const c = cloudClusters[i];
+        if (!c.group.visible) continue;
+        c.group.position.x += c.speed * dt;
+        c.group.position.y = c.baseY + Math.sin(simTime * 0.28 + c.phase) * 0.65;
+        if (c.group.position.x > 250) {
+          c.group.position.x = -250;
+        }
+      }
 
       // 图层显隐联动
       deerLayerGroup.visible = cur.showDeerLayer;
@@ -1091,40 +1561,51 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
         trackCurve.getPointAt(t, trackerBall.position);
       }
 
-      // 相机预设平滑插值
+      // 相机自动巡航 vs 预设平滑聚焦
       if (cameraGoalRef.current.active) {
-        camera.position.lerp(cameraGoalRef.current.position, 0.08);
-        controls.target.lerp(cameraGoalRef.current.target, 0.08);
+        camera.position.lerp(cameraGoalRef.current.position, 0.085);
+        controls.target.lerp(cameraGoalRef.current.target, 0.085);
         if (
           camera.position.distanceTo(cameraGoalRef.current.position) < 0.25 &&
           controls.target.distanceTo(cameraGoalRef.current.target) < 0.25
         ) {
           cameraGoalRef.current.active = false;
         }
+      } else if (cur.autoCruise) {
+        // 电影级平滑自动巡航（约 72 秒环绕全园一周）
+        cruiseT = (cruiseT + dt * 0.0138) % 1;
+        cruisePosCurve.getPointAt(cruiseT, cruisePosTmp);
+        cruiseTargetCurve.getPointAt(cruiseT, cruiseTargetTmp);
+        const lerpAlpha = Math.min(1, dt * 1.9);
+        camera.position.lerp(cruisePosTmp, lerpAlpha);
+        controls.target.lerp(cruiseTargetTmp, lerpAlpha);
       }
 
-      // 鹿群自然低头吃草/微微晃动动画
-      for (let i = 0; i < animatedDeerNodes.length; i++) {
-        const item = animatedDeerNodes[i];
-        const headPivot = item.group.getObjectByName('headPivot');
-        if (headPivot) {
-          headPivot.rotation.z = -0.15 + Math.sin(simTime * 1.6 + item.phase) * 0.24;
+      // 鹿群自然低头吃草/微微晃动动画（低配模式跳过次要头部插值节省 CPU）
+      if (!isLow) {
+        for (let i = 0; i < animatedDeerNodes.length; i++) {
+          const item = animatedDeerNodes[i];
+          const headPivot = item.group.getObjectByName('headPivot');
+          if (headPivot) {
+            headPivot.rotation.z = -0.15 + Math.sin(simTime * 1.6 + item.phase) * 0.24;
+          }
+          item.group.rotation.y = item.yaw + Math.sin(simTime * 0.45 + item.phase) * 0.12;
         }
-        item.group.rotation.y = item.yaw + Math.sin(simTime * 0.45 + item.phase) * 0.12;
       }
 
       // 基站信号波纹呼吸
       for (let i = 0; i < pulseRings.length; i++) {
         const ring = pulseRings[i];
         const mat = ring.material as THREE.MeshBasicMaterial;
-        mat.opacity = 0.32 + Math.sin(simTime * 2.2 + i) * 0.16;
+        mat.opacity = 0.38 + Math.sin(simTime * 2.2 + i) * 0.18;
       }
 
       controls.update();
       renderer.render(scene, camera);
 
-      // 同步 3D->2D 屏幕点位投影（限流约 30fps，保证标牌丝滑跟手且低开销）
-      if (now - lastUiSync > 30) {
+      // 同步 3D->2D 屏幕点位投影（标准 ~30fps，低配 ~16fps）
+      const uiSyncInterval = isLow ? 62 : 30;
+      if (now - lastUiSync > uiSyncInterval) {
         lastUiSync = now;
         const vw = mount.clientWidth || 1280;
         const vh = mount.clientHeight || 720;
@@ -1133,17 +1614,19 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
         cur.onProjectedUpdate({ ...projectedMap });
       }
 
-      afterDraw(tick);
+      scheduleNext(tick);
     };
 
     tick();
 
     return () => {
       disposed = true;
+      applyQualityRef.current = null;
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('wheel', onWheel);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       controls.dispose();
@@ -1159,8 +1642,9 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     <div className="relative w-full h-full">
       <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
       {contextLost && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#09182b]/90 text-cyan-200 text-sm">
-          三维渲染上下文正在恢复中，请稍候...
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#16344d]/90 text-sky-100 text-sm">
+          <span>三维渲染上下文正在恢复中，请稍候...</span>
+          <span className="text-xs text-sky-300/80">如电脑配置较低，建议切换至「低配流畅」模式</span>
         </div>
       )}
     </div>

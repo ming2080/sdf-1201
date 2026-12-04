@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   DeerRecord,
   HouseInfo,
@@ -12,9 +12,14 @@ import {
 } from '../../types/deer';
 import { computePassageStats } from '../../utils/passageStats';
 import { AMapContainer, DeviceSubLayer } from './AMapContainer';
+import {
+  detectLowSpecEnvironment,
+  PerformanceReport,
+  SceneQualityMode,
+} from './DeerFarm3DScene';
 import { CameraStreamModal } from './CameraStreamModal';
 import {
-  Power,
+  LayoutGrid,
   Eye,
   EyeOff,
   AlertCircle,
@@ -36,7 +41,22 @@ import {
   ArrowRightLeft,
   Sunrise,
   Sunset,
+  CloudSun,
+  Droplets,
+  LogOut,
+  ChevronDown,
+  Shield,
+  Gauge,
+  X,
 } from 'lucide-react';
+
+export interface CockpitUserInfo {
+  name: string;
+  role: string;
+  avatarText: string;
+  account: string;
+  department: string;
+}
 
 interface CockpitDashboardProps {
   deers: DeerRecord[];
@@ -57,53 +77,323 @@ interface CockpitDashboardProps {
   onNavigateToMobilePda?: () => void;
   onResolveAlarm: (alarmId: string) => void;
   onOpenAlarmQuickModal?: () => void;
+  currentUser?: CockpitUserInfo;
+  onLogout?: () => void;
 }
 
+const DEFAULT_USER: CockpitUserInfo = {
+  name: '张工',
+  role: '驻场畜牧主管',
+  avatarText: '张',
+  account: 'zhanggong@tingchun.cn',
+  department: '南平庭春鹿业示范基地',
+};
+
 /**
- * 科技角标容器（对照参考系统风格：深海蓝半透明底 + 圆角矩形 + 四角青色弧形科技拐角，无 backdrop-blur 以保障 WebGL 流畅帧率）
+ * 晴空琉璃玻璃数据卡片：弹性占满网格行轨，内边距与标题字号随视口全流式缩放
  */
 const CockpitCard: React.FC<{
   title: string;
   icon: React.ReactNode;
   rightExtra?: React.ReactNode;
   className?: string;
+  bodyClassName?: string;
+  isLowQuality?: boolean;
   children: React.ReactNode;
-}> = ({ title, icon, rightExtra, className = '', children }) => (
+}> = ({
+  title,
+  icon,
+  rightExtra,
+  className = '',
+  bodyClassName = 'justify-center',
+  isLowQuality = false,
+  children,
+}) => (
   <section
-    className={`relative bg-[#0a1b2e]/92 border border-cyan-500/20 rounded-xl p-3 shadow-[0_10px_28px_rgba(3,10,20,0.65)] ${className}`}
+    className={`relative h-full min-h-0 flex flex-col overflow-hidden rounded-2xl transition-all duration-300 ${
+      isLowQuality ? 'cockpit-glass-low' : 'cockpit-glass'
+    } ${className}`}
+    style={{
+      padding: 'var(--card-py) var(--card-px)',
+    }}
   >
-    {/* 四角青色弧形科技折角 */}
-    <span className="pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 border-cyan-400/90 rounded-tl-xl" />
-    <span className="pointer-events-none absolute top-0 right-0 w-3.5 h-3.5 border-t-2 border-r-2 border-cyan-400/90 rounded-tr-xl" />
-    <span className="pointer-events-none absolute bottom-0 left-0 w-3.5 h-3.5 border-b-2 border-l-2 border-cyan-400/90 rounded-bl-xl" />
-    <span className="pointer-events-none absolute bottom-0 right-0 w-3.5 h-3.5 border-b-2 border-r-2 border-cyan-400/90 rounded-br-xl" />
+    {/* 顶部极细腻天光流光线 */}
+    <span className="pointer-events-none absolute top-0 left-6 right-6 h-px bg-gradient-to-r from-transparent via-sky-200/55 to-transparent" />
 
-    <header className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-cyan-400/15">
-      <div className="flex items-center gap-2 min-w-0">
-        <span className="w-5 h-5 rounded-md bg-cyan-500/15 border border-cyan-400/35 flex items-center justify-center shrink-0">
+    <header
+      className="flex items-center justify-between gap-2 border-b border-white/10 shrink-0"
+      style={{
+        paddingBottom: 'var(--card-head-pb)',
+        marginBottom: 'var(--card-head-mb)',
+      }}
+    >
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span className="w-[clamp(18px,1.2vw,22px)] h-[clamp(18px,1.2vw,22px)] rounded-lg bg-gradient-to-br from-sky-400/25 to-emerald-400/20 border border-sky-200/30 flex items-center justify-center shrink-0 shadow-xs">
           {icon}
         </span>
-        <h3 className="text-[13px] font-bold tracking-wide text-slate-100 truncate">{title}</h3>
+        <h3
+          className="font-bold tracking-wide text-white/95 truncate leading-tight"
+          style={{ fontSize: 'var(--card-title-fs)' }}
+        >
+          {title}
+        </h3>
       </div>
       {rightExtra && <div className="shrink-0">{rightExtra}</div>}
     </header>
 
-    {children}
+    <div className={`flex-1 min-h-0 flex flex-col overflow-hidden ${bodyClassName}`}>
+      {children}
+    </div>
   </section>
 );
 
+/**
+ * 流式自适应精密 SVG 分段圆环图（外层绑定 var(--donut-size)，跨分辨率等比缩放不锯齿）
+ */
+const PrecisionDonut: React.FC<{
+  strokeWidth?: number;
+  segments: Array<{ value: number; color: string }>;
+  centerValue: string | number;
+  centerLabel: string;
+}> = ({ strokeWidth = 7.5, segments, centerValue, centerLabel }) => {
+  const vb = 80;
+  const radius = (vb - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const total = segments.reduce((sum, s) => sum + s.value, 0);
+
+  let accumulated = 0;
+
+  return (
+    <div
+      className="relative shrink-0 flex items-center justify-center"
+      style={{ width: 'var(--donut-size)', height: 'var(--donut-size)' }}
+    >
+      <svg viewBox={`0 0 ${vb} ${vb}`} className="w-full h-full -rotate-90">
+        <circle
+          cx={vb / 2}
+          cy={vb / 2}
+          r={radius}
+          fill="none"
+          stroke="rgba(255,255,255,0.11)"
+          strokeWidth={strokeWidth}
+        />
+        {total > 0 &&
+          segments.map((seg, idx) => {
+            if (seg.value <= 0) return null;
+            const fraction = seg.value / total;
+            const segLen = Math.max(0, fraction * circumference - (segments.length > 1 ? 2.8 : 0));
+            const dashOffset = -accumulated * circumference;
+            accumulated += fraction;
+            return (
+              <circle
+                key={idx}
+                cx={vb / 2}
+                cy={vb / 2}
+                r={radius}
+                fill="none"
+                stroke={seg.color}
+                strokeWidth={strokeWidth}
+                strokeLinecap="round"
+                strokeDasharray={`${segLen} ${circumference}`}
+                strokeDashoffset={dashOffset}
+                className="transition-all duration-500"
+              />
+            );
+          })}
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+        <span
+          className="font-black font-mono tabular-nums text-white leading-none"
+          style={{ fontSize: 'var(--kpi-md-fs)' }}
+        >
+          {centerValue}
+        </span>
+        <span
+          className="text-sky-100/72 mt-0.5 leading-none"
+          style={{ fontSize: 'calc(var(--micro-fs) * 0.88)' }}
+        >
+          {centerLabel}
+        </span>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * 构建平滑三次贝塞尔曲线 SVG 路径
+ */
+function buildSmoothPath(pts: Array<{ x: number; y: number }>): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
+  let d = `M ${pts[0].x} ${pts[0].y}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
+  }
+  return d;
+}
+
+/**
+ * 自适应尺寸近7日告警趋势图（通过 ResizeObserver 实时贴合卡片高度与宽度，圆点无畸变、零留白浪费）
+ */
+const ResponsiveTrendChart: React.FC<{
+  data: Array<{ label: string; count: number }>;
+  hoveredIdx: number | null;
+  onHoverIdx: (idx: number | null) => void;
+}> = ({ data, hoveredIdx, onHoverIdx }) => {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [box, setBox] = useState({ w: 280, h: 78 });
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const update = () => {
+      const nextW = Math.max(160, Math.round(el.clientWidth));
+      const nextH = Math.max(46, Math.round(el.clientHeight));
+      setBox((prev) => (prev.w === nextW && prev.h === nextH ? prev : { w: nextW, h: nextH }));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const maxVal = Math.max(4, ...data.map((d) => d.count));
+  const padL = 18;
+  const padR = 8;
+  const padT = 8;
+  const padB = 6;
+  const plotW = Math.max(20, box.w - padL - padR);
+  const plotH = Math.max(20, box.h - padT - padB);
+  const stepX = plotW / Math.max(1, data.length - 1);
+
+  const pts = data.map((d, idx) => ({
+    x: padL + idx * stepX,
+    y: padT + (1 - d.count / maxVal) * plotH,
+    ...d,
+  }));
+  const smoothLine = buildSmoothPath(pts);
+  const smoothArea =
+    pts.length > 1
+      ? `${smoothLine} L ${pts[pts.length - 1].x} ${box.h - padB} L ${pts[0].x} ${box.h - padB} Z`
+      : '';
+
+  return (
+    <div className="flex-1 min-h-0 w-full flex flex-col justify-between gap-1">
+      <div ref={wrapRef} className="flex-1 min-h-[46px] w-full relative">
+        <svg
+          width={box.w}
+          height={box.h}
+          viewBox={`0 0 ${box.w} ${box.h}`}
+          className="block w-full h-full overflow-visible"
+        >
+          <defs>
+            <linearGradient id="alarmSmoothFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#fb7185" stopOpacity="0.45" />
+              <stop offset="100%" stopColor="#fb7185" stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+          {[0, 0.5, 1].map((ratio, idx) => {
+            const gy = padT + ratio * plotH;
+            const labelVal = Math.round(maxVal * (1 - ratio));
+            return (
+              <g key={idx}>
+                <line
+                  x1={padL}
+                  y1={gy}
+                  x2={box.w - padR}
+                  y2={gy}
+                  stroke="rgba(224,242,254,0.16)"
+                  strokeDasharray="2.5 3"
+                />
+                <text
+                  x={padL - 5}
+                  y={gy + 3}
+                  fill="rgba(224,242,254,0.68)"
+                  fontSize="8.5"
+                  textAnchor="end"
+                  fontFamily="monospace"
+                >
+                  {labelVal}
+                </text>
+              </g>
+            );
+          })}
+
+          {smoothArea && <path d={smoothArea} fill="url(#alarmSmoothFill)" />}
+          <path
+            d={smoothLine}
+            fill="none"
+            stroke="#fb7185"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+          />
+
+          {hoveredIdx !== null && pts[hoveredIdx] && (
+            <line
+              x1={pts[hoveredIdx].x}
+              y1={padT}
+              x2={pts[hoveredIdx].x}
+              y2={box.h - padB}
+              stroke="rgba(251,113,133,0.55)"
+              strokeDasharray="2 2"
+            />
+          )}
+
+          {pts.map((p, idx) => (
+            <g
+              key={p.label}
+              onMouseEnter={() => onHoverIdx(idx)}
+              onMouseLeave={() => onHoverIdx(null)}
+              className="cursor-pointer"
+            >
+              <circle cx={p.x} cy={p.y} r="10" fill="transparent" />
+              {hoveredIdx === idx && (
+                <circle cx={p.x} cy={p.y} r="6.5" fill="rgba(251,113,133,0.28)" />
+              )}
+              <circle
+                cx={p.x}
+                cy={p.y}
+                r={hoveredIdx === idx ? '3.6' : '2.5'}
+                fill="#fb7185"
+                stroke="#ffffff"
+                strokeWidth={hoveredIdx === idx ? '1.4' : '1'}
+              />
+            </g>
+          ))}
+        </svg>
+      </div>
+      <div
+        className="flex items-center justify-between pl-4 pr-1 font-mono text-sky-100/72 tabular-nums shrink-0"
+        style={{ fontSize: 'calc(var(--micro-fs) * 0.92)' }}
+      >
+        {data.map((d) => (
+          <span key={d.label}>{d.label}</span>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 const STATION_DOT_COLOR: Record<BaseStationZone['statusColor'], string> = {
-  cyan: 'bg-cyan-400',
+  cyan: 'bg-sky-400',
   emerald: 'bg-emerald-400',
   amber: 'bg-amber-400',
   rose: 'bg-rose-400',
 };
 
 const STATION_BAR_COLOR: Record<BaseStationZone['statusColor'], string> = {
-  cyan: 'bg-gradient-to-r from-cyan-500 to-sky-400',
-  emerald: 'bg-gradient-to-r from-emerald-500 to-teal-400',
-  amber: 'bg-gradient-to-r from-amber-500 to-orange-400',
-  rose: 'bg-gradient-to-r from-rose-500 to-red-400',
+  cyan: 'bg-gradient-to-r from-sky-400 to-cyan-300',
+  emerald: 'bg-gradient-to-r from-emerald-400 to-teal-300',
+  amber: 'bg-gradient-to-r from-amber-400 to-orange-300',
+  rose: 'bg-gradient-to-r from-rose-400 to-red-300',
 };
 
 export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
@@ -119,14 +409,49 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
   selectedDeer,
   onNavigateToManagement,
   onResolveAlarm,
+  currentUser = DEFAULT_USER,
+  onLogout,
 }) => {
   const [viewMode, setViewMode] = useState<'overview' | 'detail'>('overview');
   const [showPanels, setShowPanels] = useState<boolean>(true);
   const [activeStreamCamera, setActiveStreamCamera] = useState<CameraPoint | null>(null);
-  const [currentTimeStr, setCurrentTimeStr] = useState('');
-  const [liveClock, setLiveClock] = useState('');
 
-  // 互动联动状态：3D 视角聚焦请求、设备图例过滤、趋势点悬浮提示
+  // 监听视口高度，高分辨率大屏下告警卡片可展示 3 条，常规/矮屏展示 2 条，做到比例饱满不溢出
+  const [maxVisibleAlarms, setMaxVisibleAlarms] = useState<number>(() =>
+    typeof window !== 'undefined' && window.innerHeight >= 1040 ? 3 : 2
+  );
+
+  useEffect(() => {
+    const onResize = () => {
+      setMaxVisibleAlarms(window.innerHeight >= 1040 ? 3 : 2);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // 实时时钟
+  const [clockInfo, setClockInfo] = useState({
+    time: '00:00:00',
+    date: '2026-12-04',
+    weekday: '星期五',
+  });
+
+  // 账户下拉浮层状态
+  const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // 3D 自动巡航与低配置画质适配状态
+  const [autoCruise, setAutoCruise] = useState<boolean>(true);
+  const [qualityMode, setQualityMode] = useState<SceneQualityMode>(() =>
+    detectLowSpecEnvironment().isLowSpec ? 'low' : 'high'
+  );
+  const [fps, setFps] = useState<number>(60);
+  const [lowFpsBannerVisible, setLowFpsBannerVisible] = useState(false);
+  const [dismissedLowFpsHint, setDismissedLowFpsHint] = useState(false);
+  const lowFpsStrikeRef = useRef(0);
+  const userPinnedQualityRef = useRef(false);
+
+  // 互动联动状态
   const [focusRequest, setFocusRequest] = useState<{
     x: number;
     y: number;
@@ -136,24 +461,66 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
   const [deviceSubLayer, setDeviceSubLayer] = useState<DeviceSubLayer>('all');
   const [hoveredTrendIdx, setHoveredTrendIdx] = useState<number | null>(null);
 
+  const isLowQuality = qualityMode === 'low';
+  const topPillClass = isLowQuality ? 'cockpit-glass-low' : 'cockpit-glass';
+
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
       const pad = (n: number) => String(n).padStart(2, '0');
       const days = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-      setCurrentTimeStr(
-        `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(
-          now.getHours()
-        )}:${pad(now.getMinutes())}:${pad(now.getSeconds())} ${days[now.getDay()]}`
-      );
-      setLiveClock(`${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`);
+      setClockInfo({
+        time: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
+        date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+        weekday: days[now.getDay()],
+      });
     };
     updateTime();
     const timer = setInterval(updateTime, 1000);
     return () => clearInterval(timer);
   }, []);
 
-  // 1. 通道识别与定位总览（严格去除模拟数据：仅统计绑定耳标总数、在栏鹿只数、离栏鹿只数）
+  useEffect(() => {
+    if (!isUserMenuOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setIsUserMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [isUserMenuOpen]);
+
+  const handlePerformanceReport = useCallback(
+    (report: PerformanceReport) => {
+      setFps(report.fps);
+
+      if (report.isLowSpecDevice && !userPinnedQualityRef.current) {
+        setQualityMode('low');
+        return;
+      }
+
+      if (qualityMode === 'high' && report.fps > 0 && report.fps < 22 && !dismissedLowFpsHint) {
+        lowFpsStrikeRef.current += 1;
+        if (lowFpsStrikeRef.current >= 2) {
+          setLowFpsBannerVisible(true);
+        }
+      } else {
+        lowFpsStrikeRef.current = 0;
+      }
+    },
+    [qualityMode, dismissedLowFpsHint]
+  );
+
+  const handleQualityChange = useCallback((next: SceneQualityMode) => {
+    userPinnedQualityRef.current = true;
+    setQualityMode(next);
+    if (next === 'low') {
+      setLowFpsBannerVisible(false);
+    }
+  }, []);
+
+  // 1. 通道识别与定位总览
   const passageStats = useMemo(
     () => computePassageStats(passageLogs, passageConfig),
     [passageLogs, passageConfig]
@@ -174,7 +541,8 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
     const passageDiff = Math.max(0, passageStats.morningUniqueCount - passageStats.eveningUniqueCount);
     const outOfPenCount = Math.min(totalBoundTags, mountainCount > 0 ? mountainCount : passageDiff);
     const inHouseCount = Math.max(0, totalBoundTags - outOfPenCount);
-    return { totalBoundTags, inHouseCount, outOfPenCount };
+    const inHousePct = totalBoundTags > 0 ? Math.round((inHouseCount / totalBoundTags) * 100) : 0;
+    return { totalBoundTags, inHouseCount, outOfPenCount, inHousePct };
   }, [deers.length, mountainStations, passageStats]);
 
   // 2. 鹿种品种统计
@@ -186,9 +554,9 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
       白鹿: deers.filter((d) => d.breed === '白鹿').length,
     };
     const items = [
-      { label: '梅花鹿', count: counts['梅花鹿'], color: '#22d3ee', pct: Math.round((counts['梅花鹿'] / total) * 100) },
-      { label: '马鹿', count: counts['马鹿'], color: '#10b981', pct: Math.round((counts['马鹿'] / total) * 100) },
-      { label: '白鹿', count: counts['白鹿'], color: '#f59e0b', pct: Math.round((counts['白鹿'] / total) * 100) },
+      { label: '梅花鹿', count: counts['梅花鹿'], color: '#38bdf8', pct: Math.round((counts['梅花鹿'] / total) * 100) },
+      { label: '马鹿', count: counts['马鹿'], color: '#34d399', pct: Math.round((counts['马鹿'] / total) * 100) },
+      { label: '白鹿', count: counts['白鹿'], color: '#fbbf24', pct: Math.round((counts['白鹿'] / total) * 100) },
     ].filter((i) => i.count > 0 || i.label !== '白鹿');
     return { total: deers.length, items };
   }, [deers]);
@@ -211,7 +579,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
     return days;
   }, [alarms.length]);
 
-  // 4. 设备总览与设备类型统计（严格统计4类物联设备：摄像头、主基站、环采主机、通道识别器）
+  // 4. 设备总览与设备类型统计
   const deviceSummary = useMemo(() => {
     const envDevs = devices.filter((d) => d.category === '环境设备');
     const readerDevs = devices.filter(
@@ -246,20 +614,20 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
       {
         label: '主基站',
         count: baseStations.length,
-        color: '#22c55e',
+        color: '#34d399',
         pct: total > 0 ? ((baseStations.length / total) * 100).toFixed(1) : '0.0',
         layerKey: 'base_station',
       },
       {
         label: '环采主机',
         count: envDevs.length,
-        color: '#f59e0b',
+        color: '#fbbf24',
         pct: total > 0 ? ((envDevs.length / total) * 100).toFixed(1) : '0.0',
       },
       {
         label: '通道识别器',
         count: readerDevs.length,
-        color: '#6366f1',
+        color: '#818cf8',
         pct: total > 0 ? ((readerDevs.length / total) * 100).toFixed(1) : '0.0',
         layerKey: 'passage_reader',
       },
@@ -268,7 +636,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
     return { total, online, offline, onlineRate, types };
   }, [cameras, baseStations, devices]);
 
-  // 5. 右下角四宫格实时监控画面
+  // 5. 四宫格实时监控画面
   const quadCameras = useMemo(
     () =>
       quadConfig.cameraIds.map(
@@ -276,32 +644,6 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
       ),
     [quadConfig.cameraIds, cameras]
   );
-
-  const breedConicGradient = useMemo(() => {
-    if (breedStats.total === 0) return 'conic-gradient(#1e3a5f 0deg 360deg)';
-    let currentDeg = 0;
-    const stops = breedStats.items.map((item) => {
-      const deg = (item.count / breedStats.total) * 360;
-      const start = currentDeg;
-      const end = currentDeg + deg;
-      currentDeg = end;
-      return `${item.color} ${start}deg ${end}deg`;
-    });
-    return `conic-gradient(${stops.join(', ')})`;
-  }, [breedStats]);
-
-  const deviceConicGradient = useMemo(() => {
-    if (deviceSummary.total === 0) return 'conic-gradient(#1e3a5f 0deg 360deg)';
-    let currentDeg = 0;
-    const stops = deviceSummary.types.map((t) => {
-      const deg = (t.count / deviceSummary.total) * 360;
-      const start = currentDeg;
-      const end = currentDeg + deg;
-      currentDeg = end;
-      return `${t.color} ${start}deg ${end}deg`;
-    });
-    return `conic-gradient(${stops.join(', ')})`;
-  }, [deviceSummary]);
 
   const focusOnStation = (station: BaseStationZone) => {
     setFocusRequest({
@@ -321,56 +663,27 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
     }
   };
 
+  // 动态注入中间交互舞台边界：控制顶部控制条、图层面板与底部实时监控严格同步联动
+  const shellDynamicVars = useMemo(
+    () =>
+      ({
+        '--center-left': showPanels
+          ? 'calc(var(--left-panel-w) + var(--edge-gap) * 2)'
+          : 'var(--edge-gap)',
+        '--center-right': showPanels
+          ? 'calc(var(--right-panel-w) + var(--edge-gap) * 2)'
+          : 'var(--edge-gap)',
+      }) as React.CSSProperties,
+    [showPanels]
+  );
+
   return (
-    <div className="relative w-full h-[100vh] bg-[#081626] text-white overflow-hidden select-none flex flex-col font-sans">
-      {/* ===================== 顶部栏（对照参考系统：暗蓝渐变顶栏 + 发光胶囊返回按钮 + 梯形发光主标题） ===================== */}
-      <header className="relative h-14 w-full z-40 bg-gradient-to-b from-[#0b1f36] via-[#09192c]/95 to-[#081626]/85 border-b border-cyan-500/25 px-4 flex items-center justify-between shrink-0">
-        {/* 左侧：返回系统 */}
-        <div className="flex items-center gap-3 z-10">
-          <button
-            onClick={() => onNavigateToManagement('basic-entry')}
-            className="px-4 py-1.5 rounded-full bg-gradient-to-r from-[#114870] via-[#13598a] to-[#0f3f64] hover:from-[#165b8c] hover:to-[#135180] border border-cyan-400/60 text-cyan-100 text-xs font-semibold flex items-center gap-1.5 shadow-[0_0_20px_rgba(34,211,238,0.28)] transition-all cursor-pointer whitespace-nowrap"
-          >
-            <Power className="w-3.5 h-3.5 text-cyan-300" />
-            <span>返回系统</span>
-          </button>
-        </div>
-
-        {/* 中间：梯形科技发光主标题（鹿业智慧驾驶舱） */}
-        <div className="absolute left-1/2 -translate-x-1/2 top-0 h-full flex items-start justify-center pointer-events-none">
-          <div className="relative flex flex-col items-center">
-            <div
-              className="px-14 h-11 flex items-center justify-center bg-gradient-to-b from-[#123d60]/95 to-[#0a233b]/95 border-x border-b border-cyan-400/50 shadow-[0_6px_26px_rgba(34,211,238,0.28)]"
-              style={{
-                clipPath: 'polygon(0 0, 100% 0, 91% 100%, 9% 100%)',
-              }}
-            >
-              <h1 className="text-[19px] font-extrabold tracking-[0.26em] bg-gradient-to-r from-cyan-100 via-white to-cyan-200 bg-clip-text text-transparent whitespace-nowrap">
-                鹿业智慧驾驶舱
-              </h1>
-            </div>
-            {/* 底部青色高亮光带 */}
-            <div className="w-44 h-[2px] -mt-[1px] bg-gradient-to-r from-transparent via-cyan-300 to-transparent shadow-[0_0_12px_rgba(34,211,238,0.95)]" />
-          </div>
-        </div>
-
-        {/* 右侧：日期时间 + 显隐两侧面板按钮 */}
-        <div className="flex items-center gap-3 text-xs z-10">
-          <span className="hidden sm:inline font-mono text-slate-200 tracking-wide tabular-nums">
-            {currentTimeStr}
-          </span>
-          <button
-            onClick={() => setShowPanels((v) => !v)}
-            className="w-8 h-8 rounded-full bg-[#0d263e] hover:bg-[#14375a] border border-cyan-400/40 flex items-center justify-center text-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.18)] transition-colors cursor-pointer"
-            title={showPanels ? '隐藏两侧面板查看三维全景' : '显示两侧数据面板'}
-          >
-            {showPanels ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-          </button>
-        </div>
-      </header>
-
-      {/* ===================== 主体区：全屏 Three.js 3D 视口 + 左侧面板 + 右侧面板 ===================== */}
-      <div className="relative flex-1 w-full min-h-0">
+    <div
+      className="cockpit-shell relative w-screen h-screen bg-[#8bc5ea] text-white overflow-hidden select-none font-sans"
+      style={shellDynamicVars}
+    >
+      {/* ===================== 底层：100% 全屏 Three.js 蓝天白云一体化三维数字孪生视口 ===================== */}
+      <div className="absolute inset-0">
         <AMapContainer
           deers={deers}
           houses={[]}
@@ -390,614 +703,996 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           externalFocusRequest={focusRequest}
           deviceSubLayerFilter={deviceSubLayer}
           onDeviceSubLayerChange={setDeviceSubLayer}
+          autoCruise={autoCruise}
+          onAutoCruiseChange={setAutoCruise}
+          qualityMode={qualityMode}
+          onQualityModeChange={handleQualityChange}
+          fps={fps}
+          onPerformanceReport={handlePerformanceReport}
         />
+      </div>
 
-        {/* ===================== 左侧面板（4张卡片，无滚动条自适应分布） ===================== */}
-        <aside
-          className={`absolute top-3 left-3 bottom-3 w-[308px] z-30 flex flex-col justify-between gap-2 overflow-hidden transition-all duration-300 ${
-            showPanels
-              ? 'translate-x-0 opacity-100'
-              : '-translate-x-[340px] opacity-0 pointer-events-none'
-          }`}
-        >
-          {/* 1. 今日鹿只定位总览（仅显示绑定耳标总数、在栏鹿只数、离栏鹿只数，无任何模拟按钮/信息） */}
-          <CockpitCard
-            title="今日鹿只定位总览"
-            icon={<Radar className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
-            className="!p-2.5"
+      {/* ===================== 顶部悬浮抬头（无实底背景条，高度严格与 --header-h 联动） ===================== */}
+      <header
+        className="pointer-events-none absolute top-0 inset-x-0 z-40 flex items-center justify-between"
+        style={{
+          height: 'var(--header-h)',
+          paddingLeft: 'var(--edge-gap)',
+          paddingRight: 'var(--edge-gap)',
+          paddingTop: 'clamp(4px, 0.55vh, 10px)',
+        }}
+      >
+        {/* 左侧悬浮组：管理后台 + 实时天气与时间 */}
+        <div className="pointer-events-auto flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => onNavigateToManagement('basic-entry')}
+            className={`h-[clamp(30px,3.4vh,38px)] px-3 rounded-full ${topPillClass} hover:bg-[#103857]/80 text-sky-50 font-semibold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap group`}
+            style={{ fontSize: 'var(--body-fs)' }}
+            title="进入南平庭春鹿业后台管理平台"
           >
-            <div className="flex items-center gap-3">
-              {/* 左侧双圈高亮光环：绑定耳标总数 */}
-              <div className="shrink-0 flex flex-col items-center">
-                <div className="relative w-[58px] h-[58px] rounded-full p-0.5 border border-cyan-400/30 flex items-center justify-center">
-                  <div className="w-full h-full rounded-full border-2 border-dashed border-cyan-400/75 bg-[#0c2640] flex flex-col items-center justify-center shadow-[0_0_16px_rgba(34,211,238,0.22)]">
-                    <span className="text-base font-black font-mono tabular-nums text-cyan-200 leading-none">
-                      {herdStats.totalBoundTags}
-                    </span>
-                    <span className="text-[9px] text-cyan-300/90 mt-0.5">绑定耳标</span>
+            <LayoutGrid className="w-3.5 h-3.5 text-sky-300 group-hover:rotate-12 transition-transform shrink-0" />
+            <span>管理后台</span>
+          </button>
+
+          {/* 实时天气与时间融合胶囊 */}
+          <div
+            className={`hidden md:flex h-[clamp(30px,3.4vh,38px)] px-3 rounded-full ${topPillClass} items-center gap-2.5`}
+            style={{ fontSize: 'var(--body-fs)' }}
+          >
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <CloudSun className="w-4 h-4 text-amber-300 shrink-0" />
+              <span className="font-mono font-bold text-white tabular-nums">23℃</span>
+              <span className="text-sky-100/85 hidden xl:inline" style={{ fontSize: 'var(--micro-fs)' }}>
+                晴转多云
+              </span>
+              <span
+                className="hidden 2xl:inline-flex items-center gap-0.5 text-sky-200/75 font-mono"
+                style={{ fontSize: 'var(--micro-fs)' }}
+              >
+                <Droplets className="w-3 h-3 text-sky-300" />
+                64%
+              </span>
+            </div>
+
+            <span className="w-px h-3.5 bg-white/20 shrink-0" />
+
+            <div className="flex items-center gap-2 whitespace-nowrap">
+              <span className="font-mono font-bold text-white tracking-tight tabular-nums">
+                {clockInfo.time}
+              </span>
+              <span
+                className="hidden lg:inline font-mono text-sky-100/80 tabular-nums"
+                style={{ fontSize: 'var(--micro-fs)' }}
+              >
+                {clockInfo.date}
+              </span>
+              <span
+                className="hidden xl:inline text-sky-100/80"
+                style={{ fontSize: 'var(--micro-fs)' }}
+              >
+                {clockInfo.weekday}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* 中间悬浮主标题：无背景条，严格居中于全屏中轴 */}
+        <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-1/2 -translate-y-1/2 flex flex-col items-center">
+          <h1
+            className="font-extrabold tracking-[0.2em] text-white whitespace-nowrap leading-none"
+            style={{
+              fontSize: 'clamp(16px, min(1.5vw, 2.55vh), 26px)',
+              textShadow:
+                '0 2px 14px rgba(7, 26, 46, 0.72), 0 1px 3px rgba(7, 26, 46, 0.85), 0 0 28px rgba(125, 211, 252, 0.35)',
+            }}
+          >
+            南平庭春鹿业驾驶舱
+          </h1>
+          <div className="mt-1 flex items-center gap-1.5">
+            <span className="w-10 sm:w-18 h-[1.5px] bg-gradient-to-r from-transparent via-sky-200/85 to-emerald-300/90 rounded-full" />
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 shadow-[0_0_8px_rgba(110,231,183,0.95)]" />
+            <span className="w-10 sm:w-18 h-[1.5px] bg-gradient-to-l from-transparent via-sky-200/85 to-emerald-300/90 rounded-full" />
+          </div>
+        </div>
+
+        {/* 右侧悬浮组：显隐两侧面板 + 登录者信息（点击注销退出系统） */}
+        <div className="pointer-events-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowPanels((v) => !v)}
+            className={`w-[clamp(30px,3.4vh,38px)] h-[clamp(30px,3.4vh,38px)] rounded-full ${topPillClass} hover:bg-[#103857]/80 flex items-center justify-center text-sky-100 transition-all cursor-pointer`}
+            title={showPanels ? '隐藏两侧数据面板欣赏三维全景' : '显示两侧数据面板'}
+          >
+            {showPanels ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+          </button>
+
+          <div className="relative" ref={userMenuRef}>
+            <button
+              type="button"
+              id="cockpit-user-trigger"
+              onClick={() => setIsUserMenuOpen((v) => !v)}
+              className={`h-[clamp(30px,3.4vh,38px)] pl-1.5 pr-2.5 rounded-full ${topPillClass} hover:bg-[#103857]/80 flex items-center gap-2 transition-all cursor-pointer`}
+              title="点击查看当前登录者信息或注销退出系统"
+            >
+              <div className="relative w-6 h-6 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 text-white font-bold text-[11px] flex items-center justify-center shadow-xs shrink-0">
+                <span>{currentUser.avatarText}</span>
+                <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-300 ring-2 ring-[#0c263d]" />
+              </div>
+              <div className="hidden sm:flex flex-col text-left leading-none">
+                <span className="font-bold text-white" style={{ fontSize: 'var(--body-fs)' }}>
+                  {currentUser.name}
+                </span>
+                <span
+                  className="text-sky-200/80 mt-0.5 hidden lg:inline"
+                  style={{ fontSize: 'calc(var(--micro-fs) * 0.9)' }}
+                >
+                  {currentUser.role}
+                </span>
+              </div>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-sky-200/80 transition-transform duration-200 ${
+                  isUserMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isUserMenuOpen && (
+              <div
+                className={`absolute right-0 mt-2 w-60 rounded-2xl ${
+                  isLowQuality ? 'cockpit-glass-low' : 'cockpit-glass'
+                } p-3 shadow-[0_18px_42px_rgba(6,20,36,0.48)] z-50 space-y-2.5`}
+              >
+                <div className="flex items-center gap-2.5 pb-2.5 border-b border-white/12">
+                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 text-white font-extrabold text-sm flex items-center justify-center shrink-0 shadow-sm">
+                    {currentUser.avatarText}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-white truncate">
+                        {currentUser.name}
+                      </span>
+                      <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-emerald-400/20 border border-emerald-300/40 text-emerald-200">
+                        在线
+                      </span>
+                    </div>
+                    <div className="text-[10.5px] text-sky-200/85 truncate mt-0.5">
+                      {currentUser.role}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-300/75 truncate">
+                      {currentUser.account}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* 右侧两栏胶囊：在栏鹿只 / 离栏鹿只 */}
-              <div className="flex-1 space-y-1.5">
-                <div className="px-3 py-1 rounded-full bg-[#0d253f] border border-cyan-500/35 flex items-center justify-between shadow-inner">
-                  <span className="text-xs text-slate-200 flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-cyan-400 shrink-0 shadow-[0_0_6px_#22d3ee]" />
-                    在栏鹿只
-                  </span>
-                  <span className="text-sm font-black font-mono tabular-nums text-cyan-300">
+                <div className="text-[10.5px] text-sky-100/80 flex items-center gap-1.5 px-1">
+                  <Shield className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  <span className="truncate">{currentUser.department}</span>
+                </div>
+
+                <div className="space-y-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      onNavigateToManagement('basic-entry');
+                    }}
+                    className="w-full py-1.5 px-3 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-xs text-sky-100 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5 text-sky-300" />
+                    <span>切换至管理后台</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    id="cockpit-logout-btn"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      onLogout?.();
+                    }}
+                    className="w-full py-1.5 px-3 rounded-xl bg-rose-500/25 hover:bg-rose-500/40 border border-rose-300/45 text-xs font-semibold text-rose-100 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <LogOut className="w-3.5 h-3.5 text-rose-200" />
+                    <span>注销退出系统</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* 低帧率智能建议浮条（严格在中间舞台内居中，位于顶部控制条正下方） */}
+      {lowFpsBannerVisible && !isLowQuality && (
+        <div
+          className="pointer-events-none absolute z-40 flex justify-center"
+          style={{
+            top: 'calc(var(--cockpit-top-offset) + var(--control-bar-h) + var(--panel-gap))',
+            left: 'var(--center-left)',
+            right: 'var(--center-right)',
+          }}
+        >
+          <div className="pointer-events-auto cockpit-glass-low px-3.5 py-1.5 rounded-full flex items-center gap-2 text-xs shadow-xl max-w-full">
+            <Gauge className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span className="text-sky-50 truncate">
+              当前帧率偏低 ({fps} FPS)，建议切至低配流畅模式
+            </span>
+            <button
+              type="button"
+              onClick={() => handleQualityChange('low')}
+              className="px-2.5 py-0.5 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] cursor-pointer transition-colors shrink-0"
+            >
+              一键切换
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLowFpsBannerVisible(false);
+                setDismissedLowFpsHint(true);
+              }}
+              className="p-0.5 text-slate-300 hover:text-white cursor-pointer shrink-0"
+              title="忽略提示"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== 左侧流式自适应数据列（4 块精确比例弹性行轨，全屏一屏无滚动） ===================== */}
+      <aside
+        className={`cockpit-left-grid absolute z-30 overflow-hidden transition-all duration-300 ${
+          showPanels
+            ? 'translate-x-0 opacity-100'
+            : '-translate-x-[115%] opacity-0 pointer-events-none'
+        }`}
+        style={{
+          top: 'var(--cockpit-top-offset)',
+          left: 'var(--edge-gap)',
+          bottom: 'var(--edge-gap)',
+          width: 'var(--left-panel-w)',
+        }}
+      >
+        {/* 左 1. 今日鹿只定位总览（1.05fr） */}
+        <CockpitCard
+          title="今日鹿只定位总览"
+          icon={<Radar className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+          isLowQuality={isLowQuality}
+          rightExtra={
+            <span
+              className="font-mono text-emerald-300/95 bg-emerald-400/15 border border-emerald-300/25 px-1.5 py-0.5 rounded-full"
+              style={{ fontSize: 'var(--micro-fs)' }}
+            >
+              在栏 {herdStats.inHousePct}%
+            </span>
+          }
+        >
+          <div className="flex items-center gap-[clamp(8px,0.75vw,14px)] h-full min-h-0">
+            <PrecisionDonut
+              strokeWidth={7}
+              segments={[
+                { value: herdStats.inHouseCount, color: '#38bdf8' },
+                { value: herdStats.outOfPenCount, color: '#fbbf24' },
+              ]}
+              centerValue={herdStats.totalBoundTags}
+              centerLabel="绑定耳标"
+            />
+
+            <div className="flex-1 min-w-0 flex flex-col justify-center gap-[clamp(4px,0.7vh,10px)]">
+              <div className="px-2.5 py-[clamp(4px,0.6vh,8px)] rounded-xl bg-white/7 border border-sky-300/22 flex items-center justify-between gap-1">
+                <span
+                  className="text-slate-100 flex items-center gap-1.5 truncate"
+                  style={{ fontSize: 'var(--body-fs)' }}
+                >
+                  <span className="w-2 h-2 rounded-full bg-sky-400 shrink-0 shadow-[0_0_8px_rgba(56,189,248,0.85)]" />
+                  在栏鹿只
+                </span>
+                <div className="flex items-baseline gap-1 font-mono shrink-0">
+                  <span
+                    className="font-black tabular-nums text-sky-200 leading-none"
+                    style={{ fontSize: 'var(--kpi-md-fs)' }}
+                  >
                     {herdStats.inHouseCount}
                   </span>
-                </div>
-
-                <div className="px-3 py-1 rounded-full bg-[#0d253f] border border-amber-500/35 flex items-center justify-between shadow-inner">
-                  <span className="text-xs text-slate-200 flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0 shadow-[0_0_6px_#fbbf24]" />
-                    离栏鹿只
+                  <span className="text-sky-200/65 font-sans" style={{ fontSize: 'var(--micro-fs)' }}>
+                    头
                   </span>
-                  <span className="text-sm font-black font-mono tabular-nums text-amber-300">
+                </div>
+              </div>
+
+              <div className="px-2.5 py-[clamp(4px,0.6vh,8px)] rounded-xl bg-white/7 border border-amber-300/22 flex items-center justify-between gap-1">
+                <span
+                  className="text-slate-100 flex items-center gap-1.5 truncate"
+                  style={{ fontSize: 'var(--body-fs)' }}
+                >
+                  <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0 shadow-[0_0_8px_rgba(251,191,36,0.85)]" />
+                  离栏鹿只
+                </span>
+                <div className="flex items-baseline gap-1 font-mono shrink-0">
+                  <span
+                    className="font-black tabular-nums text-amber-200 leading-none"
+                    style={{ fontSize: 'var(--kpi-md-fs)' }}
+                  >
                     {herdStats.outOfPenCount}
                   </span>
+                  <span className="text-amber-200/65 font-sans" style={{ fontSize: 'var(--micro-fs)' }}>
+                    头
+                  </span>
                 </div>
               </div>
             </div>
-          </CockpitCard>
+          </div>
+        </CockpitCard>
 
-          {/* 2. 今日外出与回栏统计（通道识别：上午时段外出 / 傍晚时段回栏去重数据） */}
-          <CockpitCard
-            title="今日外出与回栏统计"
-            icon={<ArrowRightLeft className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
-            rightExtra={
-              <button
-                onClick={() => onNavigateToManagement('iot-other-devices')}
-                className="text-slate-400 hover:text-cyan-300 cursor-pointer"
-                title="配置上午与傍晚统计时段"
-              >
-                <Settings className="w-3.5 h-3.5" />
-              </button>
-            }
-            className="!p-2.5"
-          >
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setFocusRequest({
-                    x: 46,
-                    y: 26.5,
-                    nonce: Date.now(),
-                  })
-                }
-                className="text-left px-2.5 py-2 rounded-lg bg-[#0d253f] hover:bg-[#123152] border border-amber-400/35 hover:border-amber-400/70 transition-colors cursor-pointer"
-                title="点击聚焦主走道通道识别区"
-              >
-                <div className="flex items-center justify-between text-[11px] text-amber-200">
-                  <span className="flex items-center gap-1 font-medium">
-                    <Sunrise className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    今日外出
-                  </span>
-                </div>
-                <div className="mt-1 flex items-baseline gap-1 font-mono">
-                  <span className="text-xl font-black text-amber-300 tabular-nums leading-none">
-                    {passageStats.morningUniqueCount}
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-sans">头</span>
-                </div>
-                <div className="mt-1 text-[10px] font-mono text-slate-400 tabular-nums">
-                  上午 {passageConfig.morningStart}-{passageConfig.morningEnd}
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setFocusRequest({
-                    x: 46,
-                    y: 26.5,
-                    nonce: Date.now(),
-                  })
-                }
-                className="text-left px-2.5 py-2 rounded-lg bg-[#0d253f] hover:bg-[#123152] border border-emerald-400/35 hover:border-emerald-400/70 transition-colors cursor-pointer"
-                title="点击聚焦主走道通道识别区"
-              >
-                <div className="flex items-center justify-between text-[11px] text-emerald-200">
-                  <span className="flex items-center gap-1 font-medium">
-                    <Sunset className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    今日回栏
-                  </span>
-                </div>
-                <div className="mt-1 flex items-baseline gap-1 font-mono">
-                  <span className="text-xl font-black text-emerald-300 tabular-nums leading-none">
-                    {passageStats.eveningUniqueCount}
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-sans">头</span>
-                </div>
-                <div className="mt-1 text-[10px] font-mono text-slate-400 tabular-nums">
-                  傍晚 {passageConfig.eveningStart}-{passageConfig.eveningEnd}
-                </div>
-              </button>
-            </div>
-          </CockpitCard>
-
-          {/* 3. 实时鹿舍分布（4栋鹿舍 + 统一为1条“后山围牧区域”，无滚动条） */}
-          <CockpitCard
-            title="实时鹿舍分布"
-            icon={<Building2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
-            className="flex-1 flex flex-col min-h-0 !p-2.5"
-          >
-            <div className="flex-1 flex flex-col justify-between gap-1 overflow-hidden">
-              {houseStations.map((bs) => {
-                const cap = bs.capacity || 60;
-                const pct = Math.min(100, Math.round((bs.perceivedCount / cap) * 100));
-                return (
-                  <button
-                    key={bs.id}
-                    type="button"
-                    onClick={() => focusOnStation(bs)}
-                    className="w-full text-left px-1.5 py-1 rounded-lg hover:bg-[#102b47]/80 transition-colors cursor-pointer group space-y-1"
-                    title="点击聚焦到三维场景对应鹿舍"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="flex items-center gap-1.5 text-slate-200 group-hover:text-cyan-200 truncate">
-                        <span
-                          className={`w-2 h-2 rounded-xs shrink-0 ${STATION_DOT_COLOR[bs.statusColor]}`}
-                        />
-                        <span className="truncate">{bs.shortLabel}</span>
-                        <MapPin className="w-3 h-3 text-cyan-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-                      </span>
-                      <span className="font-mono font-bold tabular-nums text-slate-100 shrink-0">
-                        {bs.perceivedCount}
-                        <span className="text-[10px] text-slate-400 font-normal"> / {cap}头</span>
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-[#0f2b47] rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all duration-500 ${STATION_BAR_COLOR[bs.statusColor]}`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </button>
-                );
-              })}
-
-              {/* 后山所有围牧基站统一合并为单条：后山围牧区域 */}
-              {(() => {
-                const mountainTotalCount = mountainStations.reduce(
-                  (sum, bs) => sum + bs.perceivedCount,
-                  0
-                );
-                const mountainCap = 50;
-                const mountainPct = Math.min(
-                  100,
-                  Math.round((mountainTotalCount / mountainCap) * 100)
-                );
-                return (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFocusRequest({
-                        x: 50,
-                        y: 16,
-                        nonce: Date.now(),
-                      })
-                    }
-                    className="w-full text-left px-1.5 py-1 rounded-lg hover:bg-[#102b47]/80 transition-colors cursor-pointer group space-y-1 border-t border-cyan-500/15 pt-1.5"
-                    title="点击飞行聚焦到三维后山围牧区域"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="flex items-center gap-1.5 text-slate-200 group-hover:text-emerald-200 truncate">
-                        <span className="w-2 h-2 rounded-xs shrink-0 bg-emerald-400" />
-                        <span className="truncate">后山围牧区域</span>
-                        <MapPin className="w-3 h-3 text-emerald-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-                      </span>
-                      <span className="font-mono font-bold tabular-nums text-emerald-300 shrink-0">
-                        {mountainTotalCount}
-                        <span className="text-[10px] text-slate-400 font-normal"> / {mountainCap}头</span>
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-[#0f2b47] rounded-full overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-all duration-500 bg-gradient-to-r from-emerald-500 to-teal-400"
-                        style={{ width: `${mountainPct}%` }}
-                      />
-                    </div>
-                  </button>
-                );
-              })()}
-            </div>
-          </CockpitCard>
-
-          {/* 4. 鹿种品种统计 */}
-          <CockpitCard
-            title="鹿种品种统计"
-            icon={<PieChart className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
-            className="!p-2.5"
-          >
-            <div className="flex items-center gap-3.5 py-0.5">
+        {/* 左 2. 今日外出与回栏统计（0.98fr） */}
+        <CockpitCard
+          title="今日外出与回栏统计"
+          icon={<ArrowRightLeft className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
+          isLowQuality={isLowQuality}
+          rightExtra={
+            <button
+              type="button"
+              onClick={() => onNavigateToManagement('iot-other-devices')}
+              className="p-1 rounded-lg text-sky-200/75 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              title="配置上午与傍晚通道统计时段"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+          }
+        >
+          <div className="grid grid-cols-2 gap-[clamp(6px,0.55vw,10px)] h-full min-h-0">
+            <button
+              type="button"
+              onClick={() =>
+                setFocusRequest({
+                  x: 46,
+                  y: 26.5,
+                  nonce: Date.now(),
+                })
+              }
+              className="h-full min-h-0 flex flex-col justify-between text-left px-2.5 py-[clamp(5px,0.75vh,10px)] rounded-xl bg-gradient-to-br from-amber-400/14 via-white/6 to-transparent hover:from-amber-400/22 border border-amber-300/28 hover:border-amber-300/60 transition-all cursor-pointer group"
+              title="点击聚焦三维主走道通道识别区"
+            >
               <div
-                className="relative w-16 h-16 rounded-full shrink-0 flex items-center justify-center shadow-[0_0_16px_rgba(34,211,238,0.12)]"
-                style={{ background: breedConicGradient }}
+                className="flex items-center justify-between text-amber-100"
+                style={{ fontSize: 'var(--body-fs)' }}
               >
-                <div className="w-11 h-11 rounded-full bg-[#0a1b2e] flex flex-col items-center justify-center">
-                  <span className="text-sm font-black font-mono tabular-nums text-white leading-none">
-                    {breedStats.total}
-                  </span>
-                  <span className="text-[8px] text-slate-400 mt-0.5">总存栏</span>
-                </div>
+                <span className="flex items-center gap-1 font-semibold truncate">
+                  <Sunrise className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  今日外出
+                </span>
+                <MapPin className="w-3 h-3 text-amber-300 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
               </div>
+              <div className="flex items-baseline gap-1 font-mono my-auto py-0.5">
+                <span
+                  className="font-black text-amber-200 tabular-nums leading-none"
+                  style={{ fontSize: 'var(--kpi-lg-fs)' }}
+                >
+                  {passageStats.morningUniqueCount}
+                </span>
+                <span className="text-sky-100/65 font-sans" style={{ fontSize: 'var(--micro-fs)' }}>
+                  头
+                </span>
+              </div>
+              <div
+                className="inline-block w-fit px-1.5 py-0.5 rounded-md bg-black/22 font-mono text-amber-100/80 tabular-nums leading-none"
+                style={{ fontSize: 'calc(var(--micro-fs) * 0.92)' }}
+              >
+                {passageConfig.morningStart}-{passageConfig.morningEnd}
+              </div>
+            </button>
 
-              <div className="flex-1 space-y-1.5 text-xs">
-                {breedStats.items.map((item) => (
+            <button
+              type="button"
+              onClick={() =>
+                setFocusRequest({
+                  x: 46,
+                  y: 26.5,
+                  nonce: Date.now(),
+                })
+              }
+              className="h-full min-h-0 flex flex-col justify-between text-left px-2.5 py-[clamp(5px,0.75vh,10px)] rounded-xl bg-gradient-to-br from-emerald-400/14 via-white/6 to-transparent hover:from-emerald-400/22 border border-emerald-300/28 hover:border-emerald-300/60 transition-all cursor-pointer group"
+              title="点击聚焦三维主走道通道识别区"
+            >
+              <div
+                className="flex items-center justify-between text-emerald-100"
+                style={{ fontSize: 'var(--body-fs)' }}
+              >
+                <span className="flex items-center gap-1 font-semibold truncate">
+                  <Sunset className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  今日回栏
+                </span>
+                <MapPin className="w-3 h-3 text-emerald-300 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+              </div>
+              <div className="flex items-baseline gap-1 font-mono my-auto py-0.5">
+                <span
+                  className="font-black text-emerald-200 tabular-nums leading-none"
+                  style={{ fontSize: 'var(--kpi-lg-fs)' }}
+                >
+                  {passageStats.eveningUniqueCount}
+                </span>
+                <span className="text-sky-100/65 font-sans" style={{ fontSize: 'var(--micro-fs)' }}>
+                  头
+                </span>
+              </div>
+              <div
+                className="inline-block w-fit px-1.5 py-0.5 rounded-md bg-black/22 font-mono text-emerald-100/80 tabular-nums leading-none"
+                style={{ fontSize: 'calc(var(--micro-fs) * 0.92)' }}
+              >
+                {passageConfig.eveningStart}-{passageConfig.eveningEnd}
+              </div>
+            </button>
+          </div>
+        </CockpitCard>
+
+        {/* 左 3. 实时鹿舍分布（2.38fr，5 等分弹性行轨） */}
+        <CockpitCard
+          title="实时鹿舍分布"
+          icon={<Building2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+          isLowQuality={isLowQuality}
+          rightExtra={
+            <span className="text-sky-200/70" style={{ fontSize: 'var(--micro-fs)' }}>
+              点击定位
+            </span>
+          }
+          bodyClassName="justify-between"
+        >
+          <div className="h-full min-h-0 grid grid-rows-5 gap-[clamp(3px,0.55vh,8px)]">
+            {houseStations.map((bs) => {
+              const cap = bs.capacity || 60;
+              const pct = Math.min(100, Math.round((bs.perceivedCount / cap) * 100));
+              return (
+                <button
+                  key={bs.id}
+                  type="button"
+                  onClick={() => focusOnStation(bs)}
+                  className="w-full h-full min-h-0 flex flex-col justify-center text-left px-2 py-0.5 rounded-xl hover:bg-white/10 transition-colors cursor-pointer group gap-[clamp(3px,0.45vh,6px)]"
+                  title="点击飞行聚焦到三维场景对应鹿舍"
+                >
                   <div
-                    key={item.label}
-                    className="flex items-center justify-between px-2 py-1 rounded-md bg-[#0d233a]/70"
+                    className="flex items-center justify-between gap-2 leading-none"
+                    style={{ fontSize: 'var(--body-fs)' }}
                   >
-                    <span className="flex items-center gap-1.5 text-slate-200">
+                    <span className="flex items-center gap-1.5 text-white/92 group-hover:text-sky-200 truncate">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${STATION_DOT_COLOR[bs.statusColor]}`}
+                      />
+                      <span className="truncate font-medium">{bs.shortLabel}</span>
+                      <MapPin className="w-3 h-3 text-sky-300 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                    </span>
+                    <span className="font-mono font-bold tabular-nums text-white shrink-0 flex items-baseline gap-1">
+                      <span>{bs.perceivedCount}</span>
+                      <span
+                        className="text-sky-100/60 font-normal"
+                        style={{ fontSize: 'var(--micro-fs)' }}
+                      >
+                        / {cap}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="w-full h-[clamp(4px,0.55vh,7px)] bg-white/11 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${STATION_BAR_COLOR[bs.statusColor]}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+
+            {/* 后山围牧区域 */}
+            {(() => {
+              const mountainTotalCount = mountainStations.reduce(
+                (sum, bs) => sum + bs.perceivedCount,
+                0
+              );
+              const mountainCap = 50;
+              const mountainPct = Math.min(
+                100,
+                Math.round((mountainTotalCount / mountainCap) * 100)
+              );
+              return (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFocusRequest({
+                      x: 50,
+                      y: 16,
+                      nonce: Date.now(),
+                    })
+                  }
+                  className="w-full h-full min-h-0 flex flex-col justify-center text-left px-2 py-0.5 rounded-xl bg-emerald-400/9 hover:bg-emerald-400/16 border border-emerald-300/22 transition-colors cursor-pointer group gap-[clamp(3px,0.45vh,6px)]"
+                  title="点击飞行聚焦到三维后山围牧区域"
+                >
+                  <div
+                    className="flex items-center justify-between gap-2 leading-none"
+                    style={{ fontSize: 'var(--body-fs)' }}
+                  >
+                    <span className="flex items-center gap-1.5 text-emerald-100 group-hover:text-white truncate">
+                      <span className="w-2 h-2 rounded-full shrink-0 bg-emerald-400" />
+                      <span className="truncate font-medium">后山围牧区域</span>
+                      <MapPin className="w-3 h-3 text-emerald-300 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                    </span>
+                    <span className="font-mono font-bold tabular-nums text-emerald-200 shrink-0 flex items-baseline gap-1">
+                      <span>{mountainTotalCount}</span>
+                      <span
+                        className="text-emerald-100/60 font-normal"
+                        style={{ fontSize: 'var(--micro-fs)' }}
+                      >
+                        / {mountainCap}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="w-full h-[clamp(4px,0.55vh,7px)] bg-white/11 rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-500 bg-gradient-to-r from-emerald-400 to-teal-300"
+                      style={{ width: `${mountainPct}%` }}
+                    />
+                  </div>
+                </button>
+              );
+            })()}
+          </div>
+        </CockpitCard>
+
+        {/* 左 4. 鹿种品种统计（1.09fr） */}
+        <CockpitCard
+          title="鹿种品种统计"
+          icon={<PieChart className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+          isLowQuality={isLowQuality}
+        >
+          <div className="flex items-center gap-[clamp(8px,0.75vw,14px)] h-full min-h-0">
+            <PrecisionDonut
+              strokeWidth={7.5}
+              segments={breedStats.items.map((i) => ({ value: i.count, color: i.color }))}
+              centerValue={breedStats.total}
+              centerLabel="总存栏"
+            />
+
+            <div className="flex-1 min-w-0 flex flex-col justify-center gap-[clamp(4px,0.6vh,9px)]">
+              {breedStats.items.map((item) => (
+                <div
+                  key={item.label}
+                  className="px-2 py-[clamp(3px,0.45vh,6px)] rounded-xl bg-white/6 border border-white/8 space-y-1"
+                >
+                  <div
+                    className="flex items-center justify-between gap-1 leading-none"
+                    style={{ fontSize: 'var(--body-fs)' }}
+                  >
+                    <span className="flex items-center gap-1.5 text-white/92 truncate">
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: item.color }}
                       />
-                      <span>{item.label}</span>
+                      <span className="truncate">{item.label}</span>
                     </span>
-                    <span className="font-mono tabular-nums text-slate-100">
-                      <strong className="font-bold">{item.count}</strong> 头{' '}
-                      <span className="text-[10px] text-slate-400">({item.pct}%)</span>
+                    <span className="font-mono tabular-nums text-white shrink-0">
+                      <strong className="font-bold">{item.count}</strong>
+                      <span
+                        className="text-sky-100/65 ml-1"
+                        style={{ fontSize: 'var(--micro-fs)' }}
+                      >
+                        {item.pct}%
+                      </span>
                     </span>
                   </div>
-                ))}
-              </div>
-            </div>
-          </CockpitCard>
-        </aside>
-
-        {/* ===================== 右侧面板（3张卡片，无滚动条自适应分布） ===================== */}
-        <aside
-          className={`absolute top-3 right-3 bottom-3 w-[320px] z-30 flex flex-col justify-between gap-2.5 overflow-hidden transition-all duration-300 ${
-            showPanels
-              ? 'translate-x-0 opacity-100'
-              : 'translate-x-[350px] opacity-0 pointer-events-none'
-          }`}
-        >
-          {/* 1. 实时告警信息 */}
-          <CockpitCard
-            title="实时告警信息"
-            icon={<AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />}
-            rightExtra={
-              <button
-                onClick={() => onNavigateToManagement('alarm-feedback')}
-                className="text-[10px] text-cyan-300 hover:text-white cursor-pointer"
-              >
-                详情 &gt;
-              </button>
-            }
-          >
-            {/* 胶囊状态条 */}
-            <div className="flex items-center justify-between gap-1 text-[11px] font-mono tabular-nums mb-2">
-              <span className="text-slate-300">
-                今日告警:<strong className="text-white ml-0.5">{alarms.length}</strong>起
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-300 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                未处理:{pendingAlarms.length}起
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                已处理:{resolvedAlarms.length}起
-              </span>
-            </div>
-
-            {alarms.length === 0 ? (
-              <div className="py-4 text-center text-xs text-slate-400">暂无告警数据</div>
-            ) : (
-              <div className="space-y-1.5 overflow-hidden">
-                {alarms.slice(0, 2).map((alm) => {
-                  const isResolved = alm.status === 'resolved';
-                  return (
+                  <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden">
                     <div
-                      key={alm.id}
-                      onClick={() => focusOnAlarmHouse(alm.houseName)}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#0d233a] hover:bg-[#122e4d] border border-cyan-500/15 flex items-center justify-between gap-2 text-[11px] cursor-pointer transition-colors"
-                      title="点击定位到告警鹿舍"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-slate-100 truncate font-medium">{alm.title}</div>
-                        <div className="text-[10px] text-slate-400 font-mono truncate">
-                          {alm.houseName} · {alm.occurredTime}
-                        </div>
-                      </div>
-                      {isResolved ? (
-                        <span className="text-[10px] text-emerald-400 flex items-center gap-0.5 shrink-0">
-                          <CheckCircle2 className="w-3 h-3" />
-                          已闭环
-                        </span>
-                      ) : (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onResolveAlarm(alm.id);
-                          }}
-                          className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-semibold shrink-0 cursor-pointer"
-                        >
-                          处置
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+                      className="h-full rounded-full"
+                      style={{ width: `${item.pct}%`, backgroundColor: item.color }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </CockpitCard>
+      </aside>
+
+      {/* ===================== 右侧流式自适应数据列（3 块精确比例弹性行轨，全屏一屏无滚动） ===================== */}
+      <aside
+        className={`cockpit-right-grid absolute z-30 overflow-hidden transition-all duration-300 ${
+          showPanels
+            ? 'translate-x-0 opacity-100'
+            : 'translate-x-[115%] opacity-0 pointer-events-none'
+        }`}
+        style={{
+          top: 'var(--cockpit-top-offset)',
+          right: 'var(--edge-gap)',
+          bottom: 'var(--edge-gap)',
+          width: 'var(--right-panel-w)',
+        }}
+      >
+        {/* 右 1. 实时告警信息（1.48fr） */}
+        <CockpitCard
+          title="实时告警信息"
+          icon={<AlertCircle className="w-3.5 h-3.5 text-rose-300 shrink-0" />}
+          isLowQuality={isLowQuality}
+          rightExtra={
+            <button
+              type="button"
+              onClick={() => onNavigateToManagement('alarm-feedback')}
+              className="text-sky-200 hover:text-white cursor-pointer transition-colors"
+              style={{ fontSize: 'var(--micro-fs)' }}
+            >
+              全部 &gt;
+            </button>
+          }
+          bodyClassName="justify-between gap-[clamp(5px,0.75vh,10px)]"
+        >
+          {/* 三列清爽汇总格 */}
+          <div className="grid grid-cols-3 gap-1.5 text-center font-mono tabular-nums shrink-0">
+            <div className="py-[clamp(4px,0.65vh,8px)] px-1 rounded-xl bg-white/7 border border-white/10">
+              <div
+                className="font-black text-white leading-none"
+                style={{ fontSize: 'var(--kpi-md-fs)' }}
+              >
+                {alarms.length}
               </div>
-            )}
-          </CockpitCard>
+              <div
+                className="text-sky-100/72 font-sans mt-1 leading-none"
+                style={{ fontSize: 'var(--micro-fs)' }}
+              >
+                今日告警
+              </div>
+            </div>
+            <div className="py-[clamp(4px,0.65vh,8px)] px-1 rounded-xl bg-rose-500/16 border border-rose-300/30">
+              <div
+                className="font-black text-rose-200 leading-none flex items-center justify-center gap-1"
+                style={{ fontSize: 'var(--kpi-md-fs)' }}
+              >
+                {pendingAlarms.length > 0 && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+                )}
+                {pendingAlarms.length}
+              </div>
+              <div
+                className="text-rose-100/82 font-sans mt-1 leading-none"
+                style={{ fontSize: 'var(--micro-fs)' }}
+              >
+                待处理
+              </div>
+            </div>
+            <div className="py-[clamp(4px,0.65vh,8px)] px-1 rounded-xl bg-emerald-500/14 border border-emerald-300/28">
+              <div
+                className="font-black text-emerald-200 leading-none"
+                style={{ fontSize: 'var(--kpi-md-fs)' }}
+              >
+                {resolvedAlarms.length}
+              </div>
+              <div
+                className="text-emerald-100/82 font-sans mt-1 leading-none"
+                style={{ fontSize: 'var(--micro-fs)' }}
+              >
+                已闭环
+              </div>
+            </div>
+          </div>
 
-          {/* 2. 近7日告警趋势（支持鼠标悬停数据点交互） */}
-          <CockpitCard
-            title="近7日告警趋势"
-            icon={<TrendingUp className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
-            rightExtra={
-              hoveredTrendIdx !== null ? (
-                <span className="text-[10px] font-mono text-rose-300">
-                  {weeklyTrend[hoveredTrendIdx].label}: {weeklyTrend[hoveredTrendIdx].count} 起
-                </span>
-              ) : null
-            }
-            className="flex-1 flex flex-col justify-between min-h-0"
-          >
-            <div className="flex-1 min-h-[96px] w-full flex flex-col justify-center">
-              {(() => {
-                const maxVal = Math.max(4, ...weeklyTrend.map((d) => d.count));
-                const w = 288;
-                const h = 76;
-                const padL = 18;
-                const padR = 10;
-                const padT = 8;
-                const padB = 8;
-                const stepX = (w - padL - padR) / (weeklyTrend.length - 1);
-
-                const pts = weeklyTrend.map((d, idx) => {
-                  const x = padL + idx * stepX;
-                  const y = padT + (1 - d.count / maxVal) * (h - padT - padB);
-                  return { x, y, ...d };
-                });
-                const polyline = pts.map((p) => `${p.x},${p.y}`).join(' ');
-                const area = `${padL},${h - padB} ${polyline} ${w - padR},${h - padB}`;
-
+          {alarms.length === 0 ? (
+            <div
+              className="flex-1 flex items-center justify-center text-sky-100/70"
+              style={{ fontSize: 'var(--body-fs)' }}
+            >
+              当前园区运行平稳，暂无告警
+            </div>
+          ) : (
+            <div className="flex-1 min-h-0 flex flex-col justify-center gap-[clamp(4px,0.65vh,8px)] overflow-hidden">
+              {alarms.slice(0, maxVisibleAlarms).map((alm) => {
+                const isResolved = alm.status === 'resolved';
                 return (
-                  <div className="w-full flex flex-col justify-between gap-1">
-                    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-[78px] overflow-visible">
-                      <defs>
-                        <linearGradient id="alarmTrendFill" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#ef4444" stopOpacity="0.38" />
-                          <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
-                        </linearGradient>
-                      </defs>
-                      {[0, 0.5, 1].map((ratio, idx) => {
-                        const gy = padT + ratio * (h - padT - padB);
-                        const labelVal = Math.round(maxVal * (1 - ratio));
-                        return (
-                          <g key={idx}>
-                            <line
-                              x1={padL}
-                              y1={gy}
-                              x2={w - padR}
-                              y2={gy}
-                              stroke="rgba(148,163,184,0.18)"
-                              strokeDasharray="2 2"
-                            />
-                            <text
-                              x={padL - 4}
-                              y={gy + 3}
-                              fill="#94a3b8"
-                              fontSize="8"
-                              textAnchor="end"
-                              fontFamily="monospace"
-                            >
-                              {labelVal}
-                            </text>
-                          </g>
-                        );
-                      })}
-                      <polygon points={area} fill="url(#alarmTrendFill)" />
-                      <polyline fill="none" stroke="#ef4444" strokeWidth="1.9" points={polyline} />
-                      {pts.map((p, idx) => (
-                        <g
-                          key={p.label}
-                          onMouseEnter={() => setHoveredTrendIdx(idx)}
-                          onMouseLeave={() => setHoveredTrendIdx(null)}
-                          className="cursor-pointer"
-                        >
-                          <circle cx={p.x} cy={p.y} r="7" fill="transparent" />
-                          <circle
-                            cx={p.x}
-                            cy={p.y}
-                            r={hoveredTrendIdx === idx ? '3.6' : '2.4'}
-                            fill="#ef4444"
-                            stroke="#ffffff"
-                            strokeWidth={hoveredTrendIdx === idx ? '1.3' : '0.8'}
-                          />
-                        </g>
-                      ))}
-                    </svg>
-                    <div className="flex items-center justify-between pl-4 pr-1 text-[9px] font-mono text-slate-400 tabular-nums">
-                      {weeklyTrend.map((d) => (
-                        <span key={d.label}>{d.label}</span>
-                      ))}
+                  <div
+                    key={alm.id}
+                    onClick={() => focusOnAlarmHouse(alm.houseName)}
+                    className="relative flex-1 min-h-0 max-h-[54px] pl-3 pr-2.5 py-1 rounded-xl bg-white/7 hover:bg-white/13 border border-white/10 flex items-center justify-between gap-2 cursor-pointer transition-colors overflow-hidden"
+                    title="点击飞行定位到告警鹿舍"
+                  >
+                    <span
+                      className={`absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full ${
+                        isResolved ? 'bg-emerald-400' : 'bg-rose-400'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div
+                        className="text-white truncate font-semibold leading-tight"
+                        style={{ fontSize: 'var(--body-fs)' }}
+                      >
+                        {alm.title}
+                      </div>
+                      <div
+                        className="text-sky-100/70 font-mono truncate mt-0.5 leading-none"
+                        style={{ fontSize: 'var(--micro-fs)' }}
+                      >
+                        {alm.houseName} · {alm.occurredTime}
+                      </div>
                     </div>
+                    {isResolved ? (
+                      <span
+                        className="text-emerald-300 flex items-center gap-0.5 shrink-0 font-medium"
+                        style={{ fontSize: 'var(--micro-fs)' }}
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        已闭环
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onResolveAlarm(alm.id);
+                        }}
+                        className="px-2 py-0.5 rounded-lg bg-rose-500/85 hover:bg-rose-500 text-white font-semibold shrink-0 cursor-pointer transition-colors shadow-xs"
+                        style={{ fontSize: 'var(--micro-fs)' }}
+                      >
+                        处置
+                      </button>
+                    )}
                   </div>
                 );
-              })()}
+              })}
             </div>
-          </CockpitCard>
+          )}
+        </CockpitCard>
 
-          {/* 3. 设备总览 */}
+        {/* 右 2. 近7日告警趋势（1.24fr，图表尺寸随卡片实时自适应） */}
+        <CockpitCard
+          title="近7日告警趋势"
+          icon={<TrendingUp className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+          isLowQuality={isLowQuality}
+          rightExtra={
+            hoveredTrendIdx !== null ? (
+              <span
+                className="font-mono text-rose-200 bg-rose-500/20 border border-rose-300/35 px-1.5 py-0.5 rounded-full"
+                style={{ fontSize: 'var(--micro-fs)' }}
+              >
+                {weeklyTrend[hoveredTrendIdx].label} · {weeklyTrend[hoveredTrendIdx].count} 起
+              </span>
+            ) : (
+              <span className="text-sky-100/65" style={{ fontSize: 'var(--micro-fs)' }}>
+                近 7 天
+              </span>
+            )
+          }
+          bodyClassName="justify-between"
+        >
+          <ResponsiveTrendChart
+            data={weeklyTrend}
+            hoveredIdx={hoveredTrendIdx}
+            onHoverIdx={setHoveredTrendIdx}
+          />
+        </CockpitCard>
+
+        {/* 右 3. 设备总览（1.98fr） */}
+        <CockpitCard
+          title="设备总览"
+          icon={<Cpu className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+          isLowQuality={isLowQuality}
+          rightExtra={
+            <button
+              type="button"
+              onClick={() => onNavigateToManagement('iot-device-manage')}
+              className="text-sky-200 hover:text-white cursor-pointer transition-colors"
+              style={{ fontSize: 'var(--micro-fs)' }}
+            >
+              管理 &gt;
+            </button>
+          }
+          bodyClassName="justify-between gap-[clamp(5px,0.75vh,10px)]"
+        >
+          {/* 4列指标卡 */}
+          <div className="grid grid-cols-4 gap-1.5 text-center font-mono shrink-0">
+            <div className="bg-white/7 border border-white/10 rounded-xl py-[clamp(4px,0.65vh,8px)] px-0.5 flex flex-col items-center">
+              <span className="w-[clamp(18px,1.2vw,22px)] h-[clamp(18px,1.2vw,22px)] rounded-full bg-sky-400/20 border border-sky-300/35 flex items-center justify-center mb-1">
+                <Database className="w-2.5 h-2.5 text-sky-200" />
+              </span>
+              <div
+                className="font-black text-white tabular-nums leading-none"
+                style={{ fontSize: 'var(--kpi-md-fs)' }}
+              >
+                {deviceSummary.total}
+              </div>
+              <div
+                className="text-sky-100/72 font-sans mt-1 leading-none"
+                style={{ fontSize: 'calc(var(--micro-fs) * 0.92)' }}
+              >
+                总数
+              </div>
+            </div>
+
+            <div className="bg-white/7 border border-emerald-300/18 rounded-xl py-[clamp(4px,0.65vh,8px)] px-0.5 flex flex-col items-center">
+              <span className="w-[clamp(18px,1.2vw,22px)] h-[clamp(18px,1.2vw,22px)] rounded-full bg-emerald-400/20 border border-emerald-300/35 flex items-center justify-center mb-1">
+                <Wifi className="w-2.5 h-2.5 text-emerald-200" />
+              </span>
+              <div
+                className="font-black text-emerald-300 tabular-nums leading-none"
+                style={{ fontSize: 'var(--kpi-md-fs)' }}
+              >
+                {deviceSummary.online}
+              </div>
+              <div
+                className="text-sky-100/72 font-sans mt-1 leading-none"
+                style={{ fontSize: 'calc(var(--micro-fs) * 0.92)' }}
+              >
+                在线
+              </div>
+            </div>
+
+            <div className="bg-white/7 border border-white/10 rounded-xl py-[clamp(4px,0.65vh,8px)] px-0.5 flex flex-col items-center">
+              <span className="w-[clamp(18px,1.2vw,22px)] h-[clamp(18px,1.2vw,22px)] rounded-full bg-slate-400/20 border border-slate-300/25 flex items-center justify-center mb-1">
+                <WifiOff className="w-2.5 h-2.5 text-slate-200" />
+              </span>
+              <div
+                className="font-black text-slate-200 tabular-nums leading-none"
+                style={{ fontSize: 'var(--kpi-md-fs)' }}
+              >
+                {deviceSummary.offline}
+              </div>
+              <div
+                className="text-sky-100/72 font-sans mt-1 leading-none"
+                style={{ fontSize: 'calc(var(--micro-fs) * 0.92)' }}
+              >
+                离线
+              </div>
+            </div>
+
+            <div className="bg-white/7 border border-sky-300/18 rounded-xl py-[clamp(4px,0.65vh,8px)] px-0.5 flex flex-col items-center">
+              <span className="w-[clamp(18px,1.2vw,22px)] h-[clamp(18px,1.2vw,22px)] rounded-full bg-emerald-400/20 border border-emerald-300/35 flex items-center justify-center mb-1">
+                <ShieldCheck className="w-2.5 h-2.5 text-emerald-200" />
+              </span>
+              <div
+                className="font-black text-emerald-200 tabular-nums leading-none"
+                style={{ fontSize: 'calc(var(--kpi-md-fs) * 0.92)' }}
+              >
+                {deviceSummary.onlineRate}%
+              </div>
+              <div
+                className="text-sky-100/72 font-sans mt-1 leading-none"
+                style={{ fontSize: 'calc(var(--micro-fs) * 0.92)' }}
+              >
+                在线率
+              </div>
+            </div>
+          </div>
+
+          {/* 设备类型分布小标题 */}
+          <div
+            className="text-sky-100/75 flex items-center justify-between shrink-0"
+            style={{ fontSize: 'var(--micro-fs)' }}
+          >
+            <span className="flex items-center gap-1">
+              <HardDrive className="w-3 h-3 text-sky-300" />
+              <span>设备分类联动</span>
+            </span>
+            {deviceSubLayer !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setDeviceSubLayer('all')}
+                className="text-sky-200 hover:text-white underline cursor-pointer"
+              >
+                重置全部
+              </button>
+            )}
+          </div>
+
+          {/* 精密圆环 + 4 行弹性图例 */}
+          <div className="flex-1 min-h-0 flex items-center gap-[clamp(8px,0.75vw,14px)]">
+            <PrecisionDonut
+              strokeWidth={7.5}
+              segments={deviceSummary.types.map((t) => ({ value: t.count, color: t.color }))}
+              centerValue={deviceSummary.total}
+              centerLabel="设备数"
+            />
+
+            <div className="flex-1 min-w-0 h-full max-h-[156px] grid grid-rows-4 gap-[clamp(2px,0.45vh,6px)]">
+              {deviceSummary.types.map((item) => {
+                const isActiveFilter = item.layerKey && deviceSubLayer === item.layerKey;
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => {
+                      if (!item.layerKey) return;
+                      setDeviceSubLayer(isActiveFilter ? 'all' : item.layerKey);
+                    }}
+                    className={`w-full h-full min-h-0 flex items-center justify-between gap-1 px-2 rounded-lg transition-colors ${
+                      item.layerKey ? 'cursor-pointer hover:bg-white/10' : 'cursor-default'
+                    } ${isActiveFilter ? 'bg-sky-400/22 ring-1 ring-sky-300/60' : 'bg-white/5'}`}
+                    style={{ fontSize: 'var(--body-fs)' }}
+                  >
+                    <span className="flex items-center gap-1.5 text-white/92 truncate">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    <span className="font-mono tabular-nums text-white shrink-0">
+                      <strong>{item.count}</strong>台{' '}
+                      <span
+                        className="text-sky-100/65"
+                        style={{ fontSize: 'calc(var(--micro-fs) * 0.92)' }}
+                      >
+                        ({item.pct}%)
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </CockpitCard>
+      </aside>
+
+      {/* ===================== 中间底部：容器自适应四宫格「实时监控」（高度上限防遮挡 3D 主体） ===================== */}
+      <div
+        className="@container pointer-events-none absolute z-30 transition-all duration-300"
+        style={{
+          bottom: 'var(--edge-gap)',
+          left: 'var(--center-left)',
+          right: 'var(--center-right)',
+        }}
+      >
+        <div
+          className="pointer-events-auto mx-auto w-full"
+          style={{
+            // 三重协调约束：不超出中间舞台、宽屏合理封顶、同时受 --bottom-monitor-h 限制避免在超宽/矮屏挡住 3D 建筑
+            maxWidth: 'min(100%, clamp(460px, 50vw, 940px), calc(var(--bottom-monitor-h) * 5.0))',
+          }}
+        >
           <CockpitCard
-            title="设备总览"
-            icon={<Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+            title="实时监控"
+            icon={<Video className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+            isLowQuality={isLowQuality}
             rightExtra={
               <button
-                onClick={() => onNavigateToManagement('iot-device-manage')}
-                className="text-[10px] text-cyan-300 hover:text-white cursor-pointer"
+                type="button"
+                onClick={() => onNavigateToManagement('iot-video-devices')}
+                className="text-sky-200 hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
+                style={{ fontSize: 'var(--micro-fs)' }}
+                title="后台配置四宫格实时监控摄像机"
               >
-                管理 &gt;
+                <Settings className="w-3 h-3" />
+                <span>配置镜头</span>
               </button>
             }
+            className="!h-auto"
           >
-            {/* 4列图标指标格 */}
-            <div className="grid grid-cols-4 gap-1.5 mb-2.5 text-center font-mono">
-              <div className="bg-[#0d243c] border border-cyan-500/20 rounded-lg py-1.5 flex flex-col items-center">
-                <span className="w-5 h-5 rounded-full bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center mb-1">
-                  <Database className="w-2.5 h-2.5 text-cyan-300" />
-                </span>
-                <div className="text-sm font-black text-cyan-300 tabular-nums leading-none">
-                  {deviceSummary.total}
-                </div>
-                <div className="text-[9px] text-slate-400 font-sans mt-1">设备总数</div>
-              </div>
-
-              <div className="bg-[#0d243c] border border-emerald-500/20 rounded-lg py-1.5 flex flex-col items-center">
-                <span className="w-5 h-5 rounded-full bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center mb-1">
-                  <Wifi className="w-2.5 h-2.5 text-emerald-300" />
-                </span>
-                <div className="text-sm font-black text-emerald-400 tabular-nums leading-none">
-                  {deviceSummary.online}
-                </div>
-                <div className="text-[9px] text-slate-400 font-sans mt-1">在线设备</div>
-              </div>
-
-              <div className="bg-[#0d243c] border border-slate-500/20 rounded-lg py-1.5 flex flex-col items-center">
-                <span className="w-5 h-5 rounded-full bg-sky-500/15 border border-sky-400/30 flex items-center justify-center mb-1">
-                  <WifiOff className="w-2.5 h-2.5 text-slate-300" />
-                </span>
-                <div className="text-sm font-black text-slate-300 tabular-nums leading-none">
-                  {deviceSummary.offline}
-                </div>
-                <div className="text-[9px] text-slate-400 font-sans mt-1">离线设备</div>
-              </div>
-
-              <div className="bg-[#0d243c] border border-cyan-500/20 rounded-lg py-1.5 flex flex-col items-center">
-                <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center mb-1">
-                  <ShieldCheck className="w-2.5 h-2.5 text-emerald-300" />
-                </span>
-                <div className="text-sm font-black text-emerald-300 tabular-nums leading-none">
-                  {deviceSummary.onlineRate}%
-                </div>
-                <div className="text-[9px] text-slate-400 font-sans mt-1">在线率</div>
-              </div>
-            </div>
-
-            {/* 设备类型统计：环形图 + 可联动点击图例 */}
-            <div className="text-[10px] text-slate-400 mb-1.5 flex items-center justify-between">
-              <span className="flex items-center gap-1">
-                <HardDrive className="w-3 h-3 text-cyan-400" />
-                <span>设备类型统计</span>
-              </span>
-              {deviceSubLayer !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => setDeviceSubLayer('all')}
-                  className="text-[10px] text-cyan-300 hover:underline cursor-pointer"
+            {/* 容器宽度 >= 440px 横向四联屏；极窄窗口自动切换 2x2 网格保证清晰可点 */}
+            <div className="grid grid-cols-2 @[440px]:grid-cols-4 gap-[clamp(6px,0.55vw,10px)]">
+              {quadCameras.map((cam, idx) => (
+                <div
+                  key={`${cam.id}-${idx}`}
+                  onClick={() => setActiveStreamCamera(cam)}
+                  className="relative aspect-video w-full rounded-xl overflow-hidden bg-slate-950/90 border border-white/18 hover:border-sky-300/80 cursor-pointer group transition-all shadow-sm"
+                  style={{
+                    maxHeight: 'calc(var(--bottom-monitor-h) - 46px)',
+                  }}
                 >
-                  显示全部
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-3">
-              <div
-                className="relative w-16 h-16 rounded-full shrink-0 flex items-center justify-center"
-                style={{ background: deviceConicGradient }}
-              >
-                <div className="w-10 h-10 rounded-full bg-[#0a1b2e] flex flex-col items-center justify-center">
-                  <span className="text-xs font-black font-mono tabular-nums text-white leading-none">
-                    {deviceSummary.total}
-                  </span>
-                  <span className="text-[8px] text-slate-400 mt-0.5">总设备数</span>
+                  <img
+                    src={cam.snapshotImage}
+                    alt={cam.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  />
+                  <div className="absolute inset-x-0 top-0 px-1.5 py-0.5 bg-gradient-to-b from-black/75 to-transparent flex items-center justify-between text-[9px] font-mono">
+                    <span className="text-white font-bold flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                      {cam.id}
+                    </span>
+                    <span className="text-slate-100/90 tabular-nums hidden @[620px]:inline">
+                      {clockInfo.time}
+                    </span>
+                  </div>
+                  <div className="absolute inset-x-0 bottom-0 px-1.5 py-0.5 bg-gradient-to-t from-black/80 via-black/35 to-transparent flex items-center justify-between gap-1">
+                    <span className="text-[9.5px] text-white/95 truncate font-medium">
+                      {cam.zone}
+                    </span>
+                    <Maximize2 className="w-2.5 h-2.5 text-sky-200 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                  </div>
                 </div>
-              </div>
-
-              <div className="flex-1 space-y-1 text-[11px]">
-                {deviceSummary.types.map((item) => {
-                  const isActiveFilter = item.layerKey && deviceSubLayer === item.layerKey;
-                  return (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => {
-                        if (!item.layerKey) return;
-                        setDeviceSubLayer(isActiveFilter ? 'all' : item.layerKey);
-                      }}
-                      className={`w-full flex items-center justify-between px-1.5 py-0.5 rounded transition-colors ${
-                        item.layerKey ? 'cursor-pointer hover:bg-[#112c49]' : 'cursor-default'
-                      } ${isActiveFilter ? 'bg-[#123656] ring-1 ring-cyan-400/50' : ''}`}
-                    >
-                      <span className="flex items-center gap-1.5 text-slate-200">
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                          style={{ backgroundColor: item.color }}
-                        />
-                        <span>{item.label}</span>
-                      </span>
-                      <span className="font-mono tabular-nums text-slate-100">
-                        {item.count}台{' '}
-                        <span className="text-[10px] text-slate-400">({item.pct}%)</span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              ))}
             </div>
           </CockpitCard>
-        </aside>
-
-        {/* ===================== 独立底部居中：四宫格实时监控（横向四个排列） ===================== */}
-        <div
-          className={`pointer-events-none absolute bottom-3 z-30 transition-all duration-300 ${
-            showPanels ? 'left-[332px] right-[344px]' : 'left-4 right-4'
-          }`}
-        >
-          <div className="pointer-events-auto max-w-[780px] mx-auto">
-            <CockpitCard
-              title="实时监控"
-              icon={<Video className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
-              rightExtra={
-                <button
-                  onClick={() => onNavigateToManagement('iot-video-devices')}
-                  className="text-[10px] text-cyan-300 hover:text-white flex items-center gap-1 cursor-pointer"
-                  title="后台配置实时监控摄像机"
-                >
-                  <Settings className="w-3 h-3" />
-                  <span>后台配置</span>
-                </button>
-              }
-              className="!p-2.5"
-            >
-              <div className="grid grid-cols-4 gap-2">
-                {quadCameras.map((cam, idx) => (
-                  <div
-                    key={`${cam.id}-${idx}`}
-                    onClick={() => setActiveStreamCamera(cam)}
-                    className="relative aspect-video rounded-lg overflow-hidden bg-slate-950 border border-cyan-500/25 hover:border-cyan-400 cursor-pointer group"
-                  >
-                    <img
-                      src={cam.snapshotImage}
-                      alt={cam.name}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                    <div className="absolute inset-x-0 top-0 px-1.5 py-0.5 bg-gradient-to-b from-black/80 to-transparent flex items-center justify-between text-[9px] font-mono">
-                      <span className="text-white font-bold flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
-                        {cam.id}
-                      </span>
-                      <span className="text-slate-200 tabular-nums">{liveClock}</span>
-                    </div>
-                    <div className="absolute inset-x-0 bottom-0 px-1.5 py-0.5 bg-gradient-to-t from-black/85 via-black/40 to-transparent flex items-center justify-between gap-1">
-                      <span className="text-[9px] text-slate-100 truncate">{cam.zone}</span>
-                      <Maximize2 className="w-2.5 h-2.5 text-cyan-300 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </CockpitCard>
-          </div>
         </div>
       </div>
 
