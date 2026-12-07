@@ -10,9 +10,9 @@ export type TopNavKey =
   | 'cockpit'
   | 'basic'
   | 'iot-devices'
+  | 'fence'
   | 'alarm'
   | 'mobile'
-  | 'topology'
   | 'specs';
 
 interface TechHeaderProps {
@@ -61,9 +61,9 @@ export const TechHeader: React.FC<TechHeaderProps> = ({
     { key: 'cockpit', label: '驾驶舱', hasSub: false },
     { key: 'basic', label: '基础管理', hasSub: true },
     { key: 'iot-devices', label: '物联设备', hasSub: true },
-    { key: 'alarm', label: '告警预警', hasSub: true },
-    { key: 'mobile', label: '移动协同', hasSub: false },
-    { key: 'topology', label: '系统拓扑', hasSub: false },
+    { key: 'fence', label: '电子围栏', hasSub: true },
+    { key: 'alarm', label: '告警管理', hasSub: true },
+    { key: 'mobile', label: 'PDA 移动端', hasSub: false },
     { key: 'specs', label: '需求规格', hasSub: false },
   ];
 

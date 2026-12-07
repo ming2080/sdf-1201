@@ -7,20 +7,19 @@ import {
   SensorDataRecord,
 } from '../../types/deer';
 import {
-  Tag,
   Search,
   Plus,
-  Pencil,
-  Trash2,
   X,
   Check,
-  Radio,
-  Battery,
   Link2,
+  Unlink,
   Download,
   Activity,
   FileCheck2,
   Layers,
+  RotateCcw,
+  AlertTriangle,
+  Trash2,
 } from 'lucide-react';
 
 interface EarTagManagerProps {
@@ -31,62 +30,70 @@ interface EarTagManagerProps {
   pdaModifications?: PdaModificationRecord[];
   onSaveDevice: (device: DeviceInfo, isNew: boolean) => void;
   onDeleteDevice: (deviceId: string) => void;
+  onBindEarTag: (deerId: string, earTagId: string) => void;
+  onRecycleEarTag: (deerId: string) => void;
   onSelectDeer: (deer: DeerRecord) => void;
 }
 
-interface EarTagFormState {
+type KpiFilterKey = 'all' | 'used' | 'unused' | 'online' | 'low_battery';
+type BatteryFilterKey = 'all' | 'normal' | 'low';
+
+interface TagFormState {
   id: string;
   code: string;
-  name: string;
-  model: string;
-  type: string;
-  houseName: string;
-  boundDeerId: string;
-  rfBand: string;
-  tempAccuracy: string;
-  reportIntervalMin: number;
-  battery: number;
-  signalStrength: number;
-  firmwareVersion: string;
-  status: 'online' | 'offline' | 'alert';
+  bindDeerId: string;
 }
 
 export const EarTagManager: React.FC<EarTagManagerProps> = ({
   devices,
   deers,
-  houses,
   tagSensorData,
   pdaModifications = [],
   onSaveDevice,
   onDeleteDevice,
+  onBindEarTag,
+  onRecycleEarTag,
   onSelectDeer,
 }) => {
   const [viewMode, setViewMode] = useState<'devices' | 'data' | 'pda'>('devices');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'alert' | 'offline'>('all');
+
+  // 顶部 KPI 快捷筛选 + 三项筛选栏
+  const [kpiFilter, setKpiFilter] = useState<KpiFilterKey>('all');
+  const [codeQuery, setCodeQuery] = useState('');
+  const [deerQuery, setDeerQuery] = useState('');
+  const [batteryFilter, setBatteryFilter] = useState<BatteryFilterKey>('all');
+  const [subSearchTerm, setSubSearchTerm] = useState('');
+
+  // 勾选与提示
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [formState, setFormState] = useState<EarTagFormState>({
+
+  // CRUD 弹窗状态
+  const [formModalOpen, setFormModalOpen] = useState(false);
+  const [editingDevice, setEditingDevice] = useState<DeviceInfo | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formState, setFormState] = useState<TagFormState>({
     id: '',
     code: '',
-    name: '',
-    model: 'E501-R1',
-    type: '皮下测温RFID定位耳标 (±0.1℃)',
-    houseName: houses[0]?.name || '1号特级种公鹿舍',
-    boundDeerId: '',
-    rfBand: '840-960MHz UHF + BLE 5.2',
-    tempAccuracy: '±0.1℃',
-    reportIntervalMin: 5,
-    battery: 100,
-    signalStrength: -54,
-    firmwareVersion: 'v1.2-BLE',
-    status: 'online',
+    bindDeerId: '',
   });
+
+  // 查看详情弹窗
+  const [viewingDeviceId, setViewingDeviceId] = useState<string | null>(null);
+
+  // 绑定 / 解绑 / 删除确认弹窗
+  const [bindingDevice, setBindingDevice] = useState<DeviceInfo | null>(null);
+  const [bindDeerSearch, setBindDeerSearch] = useState('');
+  const [selectedBindDeerId, setSelectedBindDeerId] = useState<string>('');
+  const [unbindingTarget, setUnbindingTarget] = useState<{
+    device: DeviceInfo;
+    deer: DeerRecord;
+  } | null>(null);
+  const [deletingDevice, setDeletingDevice] = useState<DeviceInfo | null>(null);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice(null), 2600);
+    setTimeout(() => setNotice(null), 2800);
   };
 
   const earTagDevices = useMemo(
@@ -94,39 +101,92 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
     [devices]
   );
 
-  // 通过耳标编号或 extraData.boundDeerId 关联鹿只档案
+  // 通过 extraData.boundDeerId 或耳标编码关联鹿只档案
   const getBoundDeer = (dev: DeviceInfo): DeerRecord | undefined => {
     if (dev.extraData?.boundDeerId) {
-      return deers.find((d) => d.id === dev.extraData?.boundDeerId);
+      const byId = deers.find((d) => d.id === dev.extraData?.boundDeerId);
+      if (byId && byId.earTagId === dev.code) return byId;
     }
     return deers.find((d) => d.earTagId === dev.code);
   };
 
-  const filteredTags = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return earTagDevices.filter((dev) => {
-      const matchStatus = statusFilter === 'all' ? true : dev.status === statusFilter;
-      const boundDeer = getBoundDeer(dev);
-      const matchQuery =
-        !q ||
-        dev.code.toLowerCase().includes(q) ||
-        dev.name.toLowerCase().includes(q) ||
-        dev.houseName.toLowerCase().includes(q) ||
-        (boundDeer && boundDeer.name.toLowerCase().includes(q));
-      return matchStatus && matchQuery;
-    });
-  }, [earTagDevices, statusFilter, searchTerm, deers]);
-
+  // 5 项核心统计指标
   const stats = useMemo(() => {
-    const total = earTagDevices.length;
-    const online = earTagDevices.filter((d) => d.status === 'online').length;
-    const alert = earTagDevices.filter((d) => d.status === 'alert' || (d.battery ?? 100) < 35).length;
-    const bound = earTagDevices.filter((d) => Boolean(getBoundDeer(d))).length;
-    return { total, online, alert, bound };
+    let used = 0;
+    let unused = 0;
+    let online = 0;
+    let lowBattery = 0;
+    earTagDevices.forEach((dev) => {
+      const isBound = Boolean(getBoundDeer(dev));
+      if (isBound) used += 1;
+      else unused += 1;
+      if (dev.status === 'online') online += 1;
+      if (typeof dev.battery === 'number' && dev.battery < 30) lowBattery += 1;
+    });
+    return {
+      total: earTagDevices.length,
+      used,
+      unused,
+      online,
+      lowBattery,
+    };
   }, [earTagDevices, deers]);
 
+  // 列表筛选
+  const filteredTags = useMemo(() => {
+    const cq = codeQuery.trim().toLowerCase();
+    const dq = deerQuery.trim().toLowerCase();
+
+    return earTagDevices.filter((dev) => {
+      const boundDeer = getBoundDeer(dev);
+      const isBound = Boolean(boundDeer);
+      const isLowBattery = typeof dev.battery === 'number' && dev.battery < 30;
+
+      // KPI 卡片筛选
+      if (kpiFilter === 'used' && !isBound) return false;
+      if (kpiFilter === 'unused' && isBound) return false;
+      if (kpiFilter === 'online' && dev.status !== 'online') return false;
+      if (kpiFilter === 'low_battery' && !isLowBattery) return false;
+
+      // 耳标编号筛选
+      if (cq && !dev.code.toLowerCase().includes(cq)) return false;
+
+      // 鹿只名称筛选
+      if (dq && (!boundDeer || !boundDeer.name.toLowerCase().includes(dq))) return false;
+
+      // 电量情况筛选（仅正常电量 / 低电量两种情况）
+      if (batteryFilter === 'normal' && isLowBattery) return false;
+      if (batteryFilter === 'low' && !isLowBattery) return false;
+
+      return true;
+    });
+  }, [earTagDevices, deers, kpiFilter, codeQuery, deerQuery, batteryFilter]);
+
+  const viewingDevice = useMemo(
+    () => (viewingDeviceId ? earTagDevices.find((d) => d.id === viewingDeviceId) || null : null),
+    [viewingDeviceId, earTagDevices]
+  );
+
+  // 绑定弹窗可选鹿只列表（优先展示未绑定耳标的鹿只）
+  const candidateDeers = useMemo(() => {
+    const q = bindDeerSearch.trim().toLowerCase();
+    const list = deers.filter((d) => {
+      if (!q) return true;
+      return (
+        d.name.toLowerCase().includes(q) ||
+        d.houseName.toLowerCase().includes(q) ||
+        d.earTagId.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const aUnbound = !a.earTagId || a.earTagId === '未绑定' ? 0 : 1;
+      const bUnbound = !b.earTagId || b.earTagId === '未绑定' ? 0 : 1;
+      return aUnbound - bUnbound;
+    });
+  }, [deers, bindDeerSearch]);
+
   const filteredTagSensorData = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = subSearchTerm.trim().toLowerCase();
     return tagSensorData.filter((row) => {
       if (!q) return true;
       const deer = deers.find((d) => d.earTagId === row.deviceCode);
@@ -137,10 +197,10 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
         (deer && deer.name.toLowerCase().includes(q))
       );
     });
-  }, [tagSensorData, searchTerm, deers]);
+  }, [tagSensorData, subSearchTerm, deers]);
 
   const filteredPdaLogs = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = subSearchTerm.trim().toLowerCase();
     if (!q) return pdaModifications;
     return pdaModifications.filter(
       (rec) =>
@@ -149,7 +209,186 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
         rec.deerName.toLowerCase().includes(q) ||
         rec.operator.toLowerCase().includes(q)
     );
-  }, [pdaModifications, searchTerm]);
+  }, [pdaModifications, subSearchTerm]);
+
+  const handleResetFilters = () => {
+    setKpiFilter('all');
+    setCodeQuery('');
+    setDeerQuery('');
+    setBatteryFilter('all');
+  };
+
+  // 全选 / 单选
+  const allFilteredSelected =
+    filteredTags.length > 0 && filteredTags.every((d) => selectedIds.includes(d.id));
+
+  const toggleSelectAll = () => {
+    if (allFilteredSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(filteredTags.map((d) => d.id));
+    }
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  // 打开新增弹窗
+  const openCreateModal = () => {
+    const nextNum = String(earTagDevices.length + 201).padStart(4, '0');
+    setEditingDevice(null);
+    setFormError(null);
+    setFormState({
+      id: `TAG-DEV-${Date.now()}`,
+      code: `E501-R1-${nextNum}`,
+      bindDeerId: '',
+    });
+    setFormModalOpen(true);
+  };
+
+  // 打开编辑弹窗
+  const openEditModal = (dev: DeviceInfo) => {
+    const boundDeer = getBoundDeer(dev);
+    setEditingDevice(dev);
+    setFormError(null);
+    setFormState({
+      id: dev.id,
+      code: dev.code,
+      bindDeerId: boundDeer?.id || '',
+    });
+    setFormModalOpen(true);
+  };
+
+  // 提交新增 / 编辑（状态与电量由设备上报自动维护，不提供手动修改）
+  const handleSubmitForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = formState.code.trim();
+    if (!cleanCode) {
+      setFormError('请输入耳标编号');
+      return;
+    }
+
+    const duplicate = earTagDevices.some(
+      (d) => d.code.toLowerCase() === cleanCode.toLowerCase() && d.id !== editingDevice?.id
+    );
+    if (duplicate) {
+      setFormError(`耳标编号「${cleanCode}」已存在，请使用唯一编码`);
+      return;
+    }
+
+    const nowText = new Date().toLocaleString('zh-CN', { hour12: false }).replace(/\//g, '-');
+    const prevBoundDeer = editingDevice ? getBoundDeer(editingDevice) : undefined;
+    const nextBindDeer = formState.bindDeerId
+      ? deers.find((d) => d.id === formState.bindDeerId)
+      : undefined;
+
+    const payload: DeviceInfo = {
+      ...(editingDevice || {
+        category: '耳标设备' as const,
+        baseName: '南平庭春鹿业',
+        houseName: '',
+        type: '皮下测温RFID耳标 (±0.1℃)',
+        model: 'E501-R1',
+        status: 'offline' as const,
+        battery: 100,
+        firmwareVersion: 'v1.2-BLE',
+      }),
+      id: editingDevice ? editingDevice.id : formState.id,
+      code: cleanCode,
+      name: editingDevice?.name || `定位耳标(${cleanCode.slice(-4)})`,
+      category: '耳标设备',
+      houseName: nextBindDeer ? nextBindDeer.houseName : '',
+      status: editingDevice
+        ? editingDevice.status === 'online'
+          ? 'online'
+          : 'offline'
+        : nextBindDeer
+        ? 'online'
+        : 'offline',
+      battery: editingDevice ? editingDevice.battery ?? 100 : 100,
+      lastActive: editingDevice || nextBindDeer ? nowText : '',
+      extraData: {
+        ...(editingDevice?.extraData || {}),
+        boundDeerId: nextBindDeer ? nextBindDeer.id : undefined,
+      },
+    };
+
+    onSaveDevice(payload, !editingDevice);
+
+    // 同步鹿只绑定关系变更
+    if (prevBoundDeer && (!nextBindDeer || prevBoundDeer.id !== nextBindDeer.id)) {
+      onRecycleEarTag(prevBoundDeer.id);
+    }
+    if (nextBindDeer && (!prevBoundDeer || prevBoundDeer.id !== nextBindDeer.id || editingDevice?.code !== cleanCode)) {
+      onBindEarTag(nextBindDeer.id, cleanCode);
+    }
+
+    setFormModalOpen(false);
+    setFormError(null);
+    showNotice(editingDevice ? `已更新耳标「${cleanCode}」信息` : `已新增定位耳标「${cleanCode}」`);
+  };
+
+  // 打开绑定弹窗
+  const openBindModal = (dev: DeviceInfo) => {
+    setBindingDevice(dev);
+    setBindDeerSearch('');
+    const firstUnbound = deers.find((d) => !d.earTagId || d.earTagId === '未绑定');
+    setSelectedBindDeerId(firstUnbound?.id || deers[0]?.id || '');
+  };
+
+  // 确认绑定
+  const handleConfirmBind = () => {
+    if (!bindingDevice || !selectedBindDeerId) return;
+    const targetDeer = deers.find((d) => d.id === selectedBindDeerId);
+    onBindEarTag(selectedBindDeerId, bindingDevice.code);
+    setBindingDevice(null);
+    showNotice(
+      `已将耳标「${bindingDevice.code}」成功绑定至鹿只「${targetDeer?.name || selectedBindDeerId}」`
+    );
+  };
+
+  // 确认解绑
+  const handleConfirmUnbind = () => {
+    if (!unbindingTarget) return;
+    onRecycleEarTag(unbindingTarget.deer.id);
+    showNotice(
+      `已将耳标「${unbindingTarget.device.code}」与鹿只「${unbindingTarget.deer.name}」解除绑定，耳标已释放为空闲状态`
+    );
+    setUnbindingTarget(null);
+  };
+
+  // 确认删除单个
+  const handleConfirmDelete = () => {
+    if (!deletingDevice) return;
+    const boundDeer = getBoundDeer(deletingDevice);
+    if (boundDeer) {
+      onRecycleEarTag(boundDeer.id);
+    }
+    onDeleteDevice(deletingDevice.id);
+    setSelectedIds((prev) => prev.filter((id) => id !== deletingDevice.id));
+    if (viewingDeviceId === deletingDevice.id) setViewingDeviceId(null);
+    showNotice(`已删除定位耳标「${deletingDevice.code}」`);
+    setDeletingDevice(null);
+  };
+
+  // 批量删除
+  const handleBatchDelete = () => {
+    if (selectedIds.length === 0) return;
+    selectedIds.forEach((id) => {
+      const dev = earTagDevices.find((d) => d.id === id);
+      if (dev) {
+        const boundDeer = getBoundDeer(dev);
+        if (boundDeer) onRecycleEarTag(boundDeer.id);
+        onDeleteDevice(dev.id);
+      }
+    });
+    const count = selectedIds.length;
+    setSelectedIds([]);
+    showNotice(`已批量删除 ${count} 枚定位耳标`);
+  };
 
   const handleExportTagCsv = () => {
     const header = '序号,圈舍/位置,耳标编号,皮下测温(℃),今日计步,最近感知基站,上报时间';
@@ -168,191 +407,67 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const openCreateModal = () => {
-    const nextSeq = String(earTagDevices.length + 1).padStart(4, '0');
-    setEditingId(null);
-    setFormState({
-      id: `TAG-DEV-${Date.now()}`,
-      code: `E501-R1-${nextSeq}`,
-      name: `定位测温耳标#${earTagDevices.length + 1}`,
-      model: 'E501-R1',
-      type: '皮下测温RFID定位耳标 (±0.1℃)',
-      houseName: houses[0]?.name || '1号特级种公鹿舍',
-      boundDeerId: '',
-      rfBand: '840-960MHz UHF + BLE 5.2',
-      tempAccuracy: '±0.1℃',
-      reportIntervalMin: 5,
-      battery: 100,
-      signalStrength: -54,
-      firmwareVersion: 'v1.2-BLE',
-      status: 'online',
-    });
-    setModalOpen(true);
-  };
-
-  const openEditModal = (dev: DeviceInfo) => {
-    const boundDeer = getBoundDeer(dev);
-    setEditingId(dev.id);
-    setFormState({
-      id: dev.id,
-      code: dev.code,
-      name: dev.name,
-      model: dev.model || 'E501-R1',
-      type: dev.type || '皮下测温RFID定位耳标 (±0.1℃)',
-      houseName: dev.houseName,
-      boundDeerId: boundDeer?.id || '',
-      rfBand: (dev.extraData?.rfBand as string) || '840-960MHz UHF + BLE 5.2',
-      tempAccuracy: (dev.extraData?.tempAccuracy as string) || '±0.1℃',
-      reportIntervalMin: Number(dev.extraData?.reportIntervalMin) || 5,
-      battery: dev.battery ?? 90,
-      signalStrength: dev.signalStrength ?? -58,
-      firmwareVersion: dev.firmwareVersion || 'v1.2-BLE',
-      status: dev.status,
-    });
-    setModalOpen(true);
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formState.code.trim() || !formState.name.trim()) return;
-
-    const selectedDeer = deers.find((d) => d.id === formState.boundDeerId);
-    const payload: DeviceInfo = {
-      id: editingId || formState.id,
-      code: formState.code.trim(),
-      name: formState.name.trim(),
-      category: '耳标设备',
-      baseName: '南平庭春鹿业',
-      houseName: selectedDeer ? selectedDeer.houseName : formState.houseName,
-      type: formState.type,
-      model: formState.model,
-      status: formState.status,
-      battery: Number(formState.battery),
-      signalStrength: Number(formState.signalStrength),
-      firmwareVersion: formState.firmwareVersion,
-      lastActive: editingId ? '刚刚更新' : '刚刚入库',
-      extraData: {
-        boundDeerId: formState.boundDeerId || undefined,
-        rfBand: formState.rfBand,
-        tempAccuracy: formState.tempAccuracy,
-        reportIntervalMin: Number(formState.reportIntervalMin),
-      },
-    };
-
-    onSaveDevice(payload, !editingId);
-    setModalOpen(false);
-    showNotice(editingId ? `已更新定位耳标「${payload.code}」档案信息` : `已新增定位耳标「${payload.code}」`);
-  };
-
-  const handleDelete = (dev: DeviceInfo) => {
-    onDeleteDevice(dev.id);
-    showNotice(`已移除定位耳标「${dev.code}」`);
-  };
-
   return (
     <div className="space-y-4">
-      {/* 顶部标题与核心汇总指标条 */}
-      <div className="bg-white rounded-xl border border-[#d6e4db] shadow-xs overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#e8f1eb] flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Tag className="w-4 h-4 text-emerald-700" />
-              定位耳标与体征监测数据管理
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              统一维护 UHF/BLE 定位测温耳标的入库建档、鹿只绑定关系、电量健康度及耳标皮下测温/计步实时监测数据。
-            </p>
+      {/* ===================== 顶部标题栏 ===================== */}
+      <div className="bg-white rounded-xl border border-slate-200/80 shadow-xs px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs shrink-0">
+            <Link2 className="w-5 h-5" />
           </div>
-          <button
-            onClick={openCreateModal}
-            className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>新增定位耳标</span>
-          </button>
-        </div>
-
-        {/* 4列紧凑汇总条 */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#e8f1eb] bg-[#f8fbf9] border-b border-[#e8f1eb]">
-          <div className="px-5 py-3">
-            <div className="text-[11px] text-slate-500">在册定位耳标</div>
-            <div className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-0.5">
-              {stats.total} <span className="text-xs font-sans font-normal text-slate-400">枚</span>
-            </div>
-          </div>
-          <div className="px-5 py-3">
-            <div className="text-[11px] text-slate-500">已绑定鹿只</div>
-            <div className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
-              {stats.bound} <span className="text-xs font-sans font-normal text-slate-400">头</span>
-            </div>
-          </div>
-          <div className="px-5 py-3">
-            <div className="text-[11px] text-slate-500">通信正常上报</div>
-            <div className="text-xl font-bold font-mono tabular-nums text-blue-700 mt-0.5">
-              {stats.online} <span className="text-xs font-sans font-normal text-slate-400">枚</span>
-            </div>
-          </div>
-          <div className="px-5 py-3">
-            <div className="text-[11px] text-slate-500">告警 / 低电关注</div>
-            <div className="text-xl font-bold font-mono tabular-nums text-amber-700 mt-0.5">
-              {stats.alert} <span className="text-xs font-sans font-normal text-slate-400">枚</span>
-            </div>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h2 className="text-base font-bold text-slate-900">定位耳标管理</h2>
+            <span className="px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200/80 text-blue-600 text-xs font-semibold font-mono tabular-nums">
+              总耳标数: {stats.total}
+            </span>
           </div>
         </div>
 
-        {/* 视图切换标签：耳标台账管理 / 耳标监测数据 / PDA改档同步记录 */}
-        <div className="px-5 py-2.5 bg-[#f6faf7] flex items-center gap-2 overflow-x-auto">
+        {/* 视图切换：耳标管理 / 监测数据 / PDA同步记录 */}
+        <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100/90 border border-slate-200/70">
           <button
-            onClick={() => {
-              setViewMode('devices');
-              setSearchTerm('');
-            }}
-            className={`px-4 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            onClick={() => setViewMode('devices')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               viewMode === 'devices'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'bg-white text-slate-600 border border-[#dce8e0] hover:text-slate-900 hover:border-emerald-400'
+                ? 'bg-white text-blue-700 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Layers className={`w-3.5 h-3.5 ${viewMode === 'devices' ? 'text-emerald-100' : 'text-slate-400'}`} />
-            <span>耳标台账管理</span>
-            <span className={`font-mono text-[11px] tabular-nums ${viewMode === 'devices' ? 'text-emerald-200' : 'text-slate-400'}`}>
-              ({earTagDevices.length})
-            </span>
+            <Layers className="w-3.5 h-3.5" />
+            <span>耳标台账</span>
           </button>
-
           <button
             onClick={() => {
               setViewMode('data');
-              setSearchTerm('');
+              setSubSearchTerm('');
             }}
-            className={`px-4 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               viewMode === 'data'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'bg-white text-slate-600 border border-[#dce8e0] hover:text-slate-900 hover:border-emerald-400'
+                ? 'bg-white text-blue-700 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Activity className={`w-3.5 h-3.5 ${viewMode === 'data' ? 'text-emerald-100' : 'text-slate-400'}`} />
-            <span>耳标监测数据</span>
-            <span className={`font-mono text-[11px] tabular-nums ${viewMode === 'data' ? 'text-emerald-200' : 'text-slate-400'}`}>
+            <Activity className="w-3.5 h-3.5" />
+            <span>监测数据</span>
+            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
               ({tagSensorData.length})
             </span>
           </button>
-
           {pdaModifications.length > 0 && (
             <button
               onClick={() => {
                 setViewMode('pda');
-                setSearchTerm('');
+                setSubSearchTerm('');
               }}
-              className={`px-4 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 viewMode === 'pda'
-                  ? 'bg-emerald-700 text-white shadow-xs'
-                  : 'bg-white text-slate-600 border border-[#dce8e0] hover:text-slate-900 hover:border-emerald-400'
+                  ? 'bg-white text-blue-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <FileCheck2 className={`w-3.5 h-3.5 ${viewMode === 'pda' ? 'text-emerald-100' : 'text-slate-400'}`} />
-              <span>PDA改档同步记录</span>
-              <span className={`font-mono text-[11px] tabular-nums ${viewMode === 'pda' ? 'text-emerald-200' : 'text-slate-400'}`}>
+              <FileCheck2 className="w-3.5 h-3.5" />
+              <span>PDA同步记录</span>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
                 ({pdaModifications.length})
               </span>
             </button>
@@ -368,186 +483,364 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
         </div>
       )}
 
-      {/* 视图 1：耳标台账管理 */}
+      {/* ===================== 视图 1：定位耳标台账（参考图标准布局） ===================== */}
       {viewMode === 'devices' && (
-      <div className="bg-white rounded-xl border border-[#d6e4db] shadow-xs overflow-hidden">
-        <div className="p-3.5 border-b border-[#e8f1eb] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <>
+          {/* 5 张 KPI 快捷筛选卡片 */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <button
+              type="button"
+              onClick={() => setKpiFilter('all')}
+              className={`text-left rounded-xl p-4 border transition-all cursor-pointer ${
+                kpiFilter === 'all'
+                  ? 'bg-blue-50/70 border-blue-400 ring-1 ring-blue-200 shadow-xs'
+                  : 'bg-white border-slate-200/80 hover:border-blue-300 shadow-xs'
+              }`}
+            >
+              <div className="text-xs text-slate-500 font-medium">总耳标总数</div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-2">
+                {stats.total}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setKpiFilter('used')}
+              className={`text-left rounded-xl p-4 border transition-all cursor-pointer ${
+                kpiFilter === 'used'
+                  ? 'bg-blue-50/70 border-blue-400 ring-1 ring-blue-200 shadow-xs'
+                  : 'bg-white border-slate-200/80 hover:border-blue-300 shadow-xs'
+              }`}
+            >
+              <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" />
+                <span>已使用 (已绑定鹿只)</span>
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-blue-600 mt-2">
+                {stats.used}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setKpiFilter('unused')}
+              className={`text-left rounded-xl p-4 border transition-all cursor-pointer ${
+                kpiFilter === 'unused'
+                  ? 'bg-blue-50/70 border-blue-400 ring-1 ring-blue-200 shadow-xs'
+                  : 'bg-white border-slate-200/80 hover:border-rose-300 shadow-xs'
+              }`}
+            >
+              <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                <span>未使用 (库存空闲)</span>
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-rose-500 mt-2">
+                {stats.unused}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setKpiFilter('online')}
+              className={`text-left rounded-xl p-4 border transition-all cursor-pointer ${
+                kpiFilter === 'online'
+                  ? 'bg-blue-50/70 border-blue-400 ring-1 ring-blue-200 shadow-xs'
+                  : 'bg-white border-slate-200/80 hover:border-emerald-300 shadow-xs'
+              }`}
+            >
+              <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                <span>设备在线</span>
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-emerald-600 mt-2">
+                {stats.online}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setKpiFilter('low_battery')}
+              className={`text-left rounded-xl p-4 border transition-all cursor-pointer ${
+                kpiFilter === 'low_battery'
+                  ? 'bg-blue-50/70 border-blue-400 ring-1 ring-blue-200 shadow-xs'
+                  : 'bg-white border-slate-200/80 hover:border-rose-300 shadow-xs'
+              }`}
+            >
+              <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                <span>低电量告警</span>
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-rose-500 mt-2">
+                {stats.lowBattery}
+              </div>
+            </button>
+          </div>
+
+          {/* 筛选条件栏 */}
+          <div className="bg-white rounded-xl border border-slate-200/80 shadow-xs px-5 py-3.5 flex flex-wrap items-center gap-4 text-xs">
+            <div className="flex items-center gap-2">
+              <label className="text-slate-600 font-medium whitespace-nowrap">耳标编号</label>
               <input
                 type="text"
-                placeholder="搜索耳标编号 / 绑定鹿只 / 所属鹿舍..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="bg-[#f6faf7] border border-[#d6e4db] text-xs text-slate-800 pl-9 pr-3 py-1.5 rounded-lg w-72 focus:border-emerald-600 focus:bg-white focus:outline-none transition-colors"
+                value={codeQuery}
+                onChange={(e) => setCodeQuery(e.target.value)}
+                placeholder="搜索编码，如 E501-R1-0001"
+                className="w-52 bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none transition-colors"
               />
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-[#f3f7f4] rounded-lg border border-[#e0ebe3]">
-              {(
-                [
-                  { key: 'all', label: '全部状态' },
-                  { key: 'online', label: '正常上报' },
-                  { key: 'alert', label: '告警关注' },
-                  { key: 'offline', label: '离线' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.key}
-                  onClick={() => setStatusFilter(item.key)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    statusFilter === item.key
-                      ? 'bg-white text-emerald-800 shadow-xs font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
+            <div className="flex items-center gap-2">
+              <label className="text-slate-600 font-medium whitespace-nowrap">鹿只名称</label>
+              <input
+                type="text"
+                value={deerQuery}
+                onChange={(e) => setDeerQuery(e.target.value)}
+                placeholder="搜索鹿只名称"
+                className="w-44 bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none transition-colors"
+              />
             </div>
+
+            <div className="flex items-center gap-2">
+              <label className="text-slate-600 font-medium whitespace-nowrap">电量情况</label>
+              <select
+                value={batteryFilter}
+                onChange={(e) => setBatteryFilter(e.target.value as BatteryFilterKey)}
+                className="w-40 bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-700 focus:border-blue-500 focus:outline-none cursor-pointer"
+              >
+                <option value="all">全部电量情况</option>
+                <option value="normal">正常电量</option>
+                <option value="low">低电量</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+              <span>重置筛选</span>
+            </button>
           </div>
 
-          <span className="text-xs text-slate-500">
-            匹配结果 <strong className="font-mono tabular-nums text-emerald-700">{filteredTags.length}</strong> 枚
-          </span>
-        </div>
+          {/* 表格区域 */}
+          <div className="bg-white rounded-xl border border-slate-200/80 shadow-xs overflow-hidden">
+            {/* 操作工具栏 */}
+            <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>新增标签</span>
+                </button>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-slate-700">
-            <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200">
-              <tr>
-                <th className="px-4 py-3">耳标编号 (RFID)</th>
-                <th className="px-4 py-3">耳标名称与型号</th>
-                <th className="px-4 py-3">关联绑定鹿只</th>
-                <th className="px-4 py-3">所属圈舍</th>
-                <th className="px-4 py-3">通信频段 / 测温精度</th>
-                <th className="px-4 py-3">上报周期</th>
-                <th className="px-4 py-3 text-right">电池电量</th>
-                <th className="px-4 py-3 text-right">信号强度</th>
-                <th className="px-4 py-3">通信状态</th>
-                <th className="px-4 py-3 text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 font-mono">
-              {filteredTags.length === 0 ? (
-                <tr>
-                  <td colSpan={10} className="px-4 py-10 text-center font-sans text-slate-500">
-                    暂无匹配的定位耳标记录，请调整筛选条件或点击右上角「新增定位耳标」建档。
-                  </td>
-                </tr>
-              ) : (
-                filteredTags.map((dev) => {
-                  const boundDeer = getBoundDeer(dev);
-                  const battery = dev.battery ?? 90;
-                  const rssi = dev.signalStrength ?? -58;
-                  const rfBand = (dev.extraData?.rfBand as string) || '840-960MHz UHF + BLE 5.2';
-                  const tempAccuracy = (dev.extraData?.tempAccuracy as string) || '±0.1℃';
-                  const intervalMin = Number(dev.extraData?.reportIntervalMin) || 5;
+                {selectedIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBatchDelete}
+                    className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>批量删除 ({selectedIds.length})</span>
+                  </button>
+                )}
+              </div>
 
-                  return (
-                    <tr key={dev.id} className="hover:bg-slate-50/90 transition-colors">
-                      <td className="px-4 py-3 font-bold text-blue-700 whitespace-nowrap">{dev.code}</td>
-                      <td className="px-4 py-3 font-sans">
-                        <div className="text-slate-900 font-medium">{dev.name}</div>
-                        <div className="text-[11px] text-slate-500 font-mono">{dev.model} · {dev.firmwareVersion}</div>
-                      </td>
-                      <td className="px-4 py-3 font-sans">
-                        {boundDeer ? (
-                          <button
-                            onClick={() => onSelectDeer(boundDeer)}
-                            className="text-emerald-700 hover:text-emerald-900 font-medium inline-flex items-center gap-1 cursor-pointer underline-offset-2 hover:underline"
-                          >
-                            <Link2 className="w-3.5 h-3.5 shrink-0" />
-                            <span>{boundDeer.name}</span>
-                          </button>
-                        ) : (
-                          <span className="text-slate-400">未绑定待领用</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-sans text-slate-700">{dev.houseName}</td>
-                      <td className="px-4 py-3 font-sans">
-                        <div className="text-slate-700">{rfBand}</div>
-                        <div className="text-[11px] text-emerald-700 font-mono">测温精度 {tempAccuracy}</div>
-                      </td>
-                      <td className="px-4 py-3 font-sans text-slate-600 tabular-nums">
-                        每 {intervalMin} 分钟
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
-                        <span
-                          className={`inline-flex items-center justify-end gap-1 font-semibold ${
-                            battery < 35 ? 'text-rose-600' : battery < 60 ? 'text-amber-700' : 'text-emerald-700'
-                          }`}
-                        >
-                          <Battery className="w-3.5 h-3.5" />
-                          {battery}%
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right text-slate-600 tabular-nums">{rssi} dBm</td>
-                      <td className="px-4 py-3 font-sans">
-                        <span
-                          className={`inline-flex items-center gap-1 font-medium ${
-                            dev.status === 'online'
-                              ? 'text-emerald-700'
-                              : dev.status === 'alert'
-                              ? 'text-amber-700'
-                              : 'text-rose-600'
-                          }`}
-                        >
-                          <Radio className="w-3.5 h-3.5" />
-                          {dev.status === 'online'
-                            ? '正常上报'
-                            : dev.status === 'alert'
-                            ? '告警关注'
-                            : '离线'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right font-sans whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            onClick={() => openEditModal(dev)}
-                            className="px-2.5 py-1 rounded-md text-[11px] text-slate-700 hover:text-emerald-800 hover:bg-emerald-50 border border-slate-200 inline-flex items-center gap-1 transition-colors cursor-pointer"
-                          >
-                            <Pencil className="w-3 h-3" />
-                            编辑
-                          </button>
-                          <button
-                            onClick={() => handleDelete(dev)}
-                            className="px-2 py-1 rounded-md text-[11px] text-rose-600 hover:bg-rose-50 border border-rose-200 inline-flex items-center gap-1 transition-colors cursor-pointer"
-                            title="删除该耳标"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
+              <span className="text-xs text-slate-500">
+                当前显示{' '}
+                <strong className="font-mono tabular-nums text-slate-900">
+                  {filteredTags.length}
+                </strong>{' '}
+                / {stats.total} 条
+              </span>
+            </div>
+
+            {/* 数据表（严格单列单一业务信息） */}
+            <div className="overflow-x-auto">
+              <table className="w-full text-center text-xs text-slate-700">
+                <thead className="bg-slate-50/90 text-[12px] text-slate-600 font-semibold border-b border-slate-200/80">
+                  <tr>
+                    <th className="px-4 py-3 w-10">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAll}
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        aria-label="全选"
+                      />
+                    </th>
+                    <th className="px-3 py-3 whitespace-nowrap">序号</th>
+                    <th className="px-4 py-3 whitespace-nowrap">耳标编号</th>
+                    <th className="px-4 py-3 whitespace-nowrap">标签状态</th>
+                    <th className="px-4 py-3 whitespace-nowrap">鹿只名称</th>
+                    <th className="px-4 py-3 whitespace-nowrap">所属鹿舍</th>
+                    <th className="px-4 py-3 whitespace-nowrap">电量</th>
+                    <th className="px-4 py-3 whitespace-nowrap">设备状态</th>
+                    <th className="px-4 py-3 whitespace-nowrap">最后更新时间</th>
+                    <th className="px-4 py-3 whitespace-nowrap">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredTags.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
+                        暂无匹配的定位耳标记录，请调整筛选条件或点击左上角「+ 新增标签」。
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                  ) : (
+                    filteredTags.map((dev, idx) => {
+                      const boundDeer = getBoundDeer(dev);
+                      const isBound = Boolean(boundDeer);
+                      const isLow = typeof dev.battery === 'number' && dev.battery < 30;
+                      const isOnline = dev.status === 'online';
+                      const isChecked = selectedIds.includes(dev.id);
+
+                      return (
+                        <tr
+                          key={dev.id}
+                          className={`transition-colors ${
+                            isChecked ? 'bg-blue-50/40' : 'hover:bg-slate-50/80'
+                          }`}
+                        >
+                          <td className="px-4 py-3">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleSelectRow(dev.id)}
+                              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                            />
+                          </td>
+                          <td className="px-3 py-3 font-mono tabular-nums text-slate-500">
+                            {idx + 1}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-slate-800 font-medium whitespace-nowrap">
+                            {dev.code}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            {isBound ? (
+                              <span className="text-blue-600 font-medium">已使用</span>
+                            ) : (
+                              <span className="text-rose-500 font-medium">未使用</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            {boundDeer ? (
+                              <button
+                                type="button"
+                                onClick={() => onSelectDeer(boundDeer)}
+                                className="text-slate-900 hover:text-blue-600 font-medium cursor-pointer hover:underline underline-offset-2"
+                              >
+                                {boundDeer.name}
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">-</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
+                            {boundDeer ? boundDeer.houseName : <span className="text-slate-400">-</span>}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span
+                              className={`font-medium ${
+                                isLow ? 'text-rose-600' : 'text-emerald-600'
+                              }`}
+                            >
+                              {isLow ? '低电量' : '正常电量'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1.5 font-medium ${
+                                isOnline ? 'text-emerald-600' : 'text-slate-400'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                                }`}
+                              />
+                              {isOnline ? '在线' : '离线'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                            {dev.lastActive || <span className="text-slate-300">-</span>}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <div className="inline-flex items-center gap-3 font-medium">
+                              <button
+                                type="button"
+                                onClick={() => setViewingDeviceId(dev.id)}
+                                className="text-blue-600 hover:text-blue-800 cursor-pointer"
+                              >
+                                查看
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(dev)}
+                                className="text-slate-600 hover:text-blue-700 cursor-pointer"
+                              >
+                                编辑
+                              </button>
+                              {isBound && boundDeer ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setUnbindingTarget({ device: dev, deer: boundDeer })
+                                  }
+                                  className="text-amber-600 hover:text-amber-800 cursor-pointer"
+                                >
+                                  解绑
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openBindModal(dev)}
+                                  className="text-blue-600 hover:text-blue-800 cursor-pointer"
+                                >
+                                  绑定
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setDeletingDevice(dev)}
+                                className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                              >
+                                删除
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
       )}
 
-      {/* 视图 2：耳标监测数据（皮下测温、今日计步、感知基站） */}
+      {/* ===================== 视图 2：耳标监测数据 ===================== */}
       {viewMode === 'data' && (
-        <div className="bg-white rounded-xl border border-[#d6e4db] shadow-xs overflow-hidden">
-          <div className="p-3.5 border-b border-[#e8f1eb] flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-white rounded-xl border border-slate-200/80 shadow-xs overflow-hidden">
+          <div className="p-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   placeholder="搜索耳标编号 / 圈舍 / 最近感知基站..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="bg-[#f6faf7] border border-[#d6e4db] text-xs text-slate-800 pl-9 pr-3 py-1.5 rounded-lg w-72 focus:border-emerald-600 focus:bg-white focus:outline-none transition-colors"
+                  value={subSearchTerm}
+                  onChange={(e) => setSubSearchTerm(e.target.value)}
+                  className="bg-slate-50 border border-slate-200 text-xs text-slate-800 pl-9 pr-3 py-1.5 rounded-lg w-72 focus:border-blue-500 focus:bg-white focus:outline-none transition-colors"
                 />
               </div>
               <span className="text-xs text-slate-500">
                 实时体征记录{' '}
-                <strong className="font-mono tabular-nums text-emerald-700">
+                <strong className="font-mono tabular-nums text-blue-600">
                   {filteredTagSensorData.length}
                 </strong>{' '}
                 条
@@ -555,10 +848,11 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
             </div>
 
             <button
+              type="button"
               onClick={handleExportTagCsv}
-              className="px-3 py-1.5 bg-[#f6faf7] hover:bg-[#ebf3ee] text-slate-700 rounded-lg text-xs flex items-center gap-1.5 border border-[#d6e4db] transition-colors cursor-pointer whitespace-nowrap"
+              className="px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-lg text-xs flex items-center gap-1.5 border border-slate-200 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5 text-emerald-700" />
+              <Download className="w-3.5 h-3.5 text-blue-600" />
               <span>导出耳标监测CSV</span>
             </button>
           </div>
@@ -567,20 +861,20 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-3">序号</th>
-                  <th className="px-4 py-3">圈舍 / 位置</th>
-                  <th className="px-4 py-3">耳标编号</th>
-                  <th className="px-4 py-3">关联鹿只</th>
-                  <th className="px-4 py-3">皮下测温</th>
-                  <th className="px-4 py-3">今日计步</th>
-                  <th className="px-4 py-3">最近感知基站</th>
-                  <th className="px-4 py-3">上报时间</th>
+                  <th className="px-4 py-3 whitespace-nowrap">序号</th>
+                  <th className="px-4 py-3 whitespace-nowrap">所属圈舍</th>
+                  <th className="px-4 py-3 whitespace-nowrap">耳标编号</th>
+                  <th className="px-4 py-3 whitespace-nowrap">关联鹿只</th>
+                  <th className="px-4 py-3 whitespace-nowrap">皮下测温</th>
+                  <th className="px-4 py-3 whitespace-nowrap">今日计步</th>
+                  <th className="px-4 py-3 whitespace-nowrap">最近感知基站</th>
+                  <th className="px-4 py-3 whitespace-nowrap">上报时间</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                 {filteredTagSensorData.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-10 text-center font-sans text-slate-500">
+                    <td colSpan={8} className="px-4 py-10 text-center font-sans text-slate-400">
                       暂无匹配的耳标监测数据。
                     </td>
                   </tr>
@@ -590,16 +884,18 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
                     return (
                       <tr key={row.id} className="hover:bg-slate-50 transition-colors">
                         <td className="px-4 py-3 text-slate-400 font-sans">{row.seq}</td>
-                        <td className="px-4 py-3 font-sans font-medium text-slate-900">{row.houseName}</td>
+                        <td className="px-4 py-3 font-sans font-medium text-slate-900">
+                          {row.houseName}
+                        </td>
                         <td className="px-4 py-3 font-bold text-blue-700">{row.deviceCode}</td>
                         <td className="px-4 py-3 font-sans">
                           {boundDeer ? (
                             <button
+                              type="button"
                               onClick={() => onSelectDeer(boundDeer)}
-                              className="text-emerald-700 hover:text-emerald-900 font-medium inline-flex items-center gap-1 cursor-pointer underline-offset-2 hover:underline"
+                              className="text-blue-600 hover:text-blue-800 font-medium inline-flex items-center gap-1 cursor-pointer hover:underline underline-offset-2"
                             >
-                              <Link2 className="w-3.5 h-3.5 shrink-0" />
-                              <span>{boundDeer.name}</span>
+                              {boundDeer.name}
                             </button>
                           ) : (
                             <span className="text-slate-400">-</span>
@@ -617,7 +913,9 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
                         <td className="px-4 py-3 text-blue-700 font-bold">
                           {(row.earTagSteps ?? 0).toLocaleString()} 步
                         </td>
-                        <td className="px-4 py-3 font-sans text-slate-600">{row.earTagLocation}</td>
+                        <td className="px-4 py-3 font-sans text-slate-600">
+                          {row.earTagLocation}
+                        </td>
                         <td className="px-4 py-3 text-slate-400">{row.timestamp}</td>
                       </tr>
                     );
@@ -629,24 +927,24 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
         </div>
       )}
 
-      {/* 视图 3：PDA 现场扫描与改档同步台账 */}
+      {/* ===================== 视图 3：PDA 改档同步台账 ===================== */}
       {viewMode === 'pda' && (
-        <div className="bg-white rounded-xl border border-[#d6e4db] shadow-xs overflow-hidden">
-          <div className="p-3.5 border-b border-[#e8f1eb] flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-white rounded-xl border border-slate-200/80 shadow-xs overflow-hidden">
+          <div className="p-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   placeholder="搜索后台修改编号 / 耳标编号 / 经办人..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="bg-[#f6faf7] border border-[#d6e4db] text-xs text-slate-800 pl-9 pr-3 py-1.5 rounded-lg w-72 focus:border-emerald-600 focus:bg-white focus:outline-none transition-colors"
+                  value={subSearchTerm}
+                  onChange={(e) => setSubSearchTerm(e.target.value)}
+                  className="bg-slate-50 border border-slate-200 text-xs text-slate-800 pl-9 pr-3 py-1.5 rounded-lg w-72 focus:border-blue-500 focus:bg-white focus:outline-none transition-colors"
                 />
               </div>
               <span className="text-xs text-slate-500">
                 共{' '}
-                <strong className="font-mono tabular-nums text-emerald-700">
+                <strong className="font-mono tabular-nums text-blue-600">
                   {filteredPdaLogs.length}
                 </strong>{' '}
                 条修改同步记录
@@ -661,12 +959,12 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-3">后台修改编号</th>
-                  <th className="px-4 py-3">耳标编号</th>
-                  <th className="px-4 py-3">鹿只名称</th>
-                  <th className="px-4 py-3">操作经办人</th>
-                  <th className="px-4 py-3">字段变更明细</th>
-                  <th className="px-4 py-3">同步时间</th>
+                  <th className="px-4 py-3 whitespace-nowrap">后台修改编号</th>
+                  <th className="px-4 py-3 whitespace-nowrap">耳标编号</th>
+                  <th className="px-4 py-3 whitespace-nowrap">鹿只名称</th>
+                  <th className="px-4 py-3 whitespace-nowrap">操作经办人</th>
+                  <th className="px-4 py-3 whitespace-nowrap">字段变更明细</th>
+                  <th className="px-4 py-3 whitespace-nowrap">同步时间</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono">
@@ -674,7 +972,9 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
                   <tr key={rec.id} className="hover:bg-slate-50 transition-colors">
                     <td className="px-4 py-3 font-bold text-emerald-700">{rec.modifyCode}</td>
                     <td className="px-4 py-3 font-bold text-blue-700">{rec.earTagId}</td>
-                    <td className="px-4 py-3 font-sans font-medium text-slate-900">{rec.deerName}</td>
+                    <td className="px-4 py-3 font-sans font-medium text-slate-900">
+                      {rec.deerName}
+                    </td>
                     <td className="px-4 py-3 font-sans text-slate-700">{rec.operator}</td>
                     <td className="px-4 py-3 font-sans text-slate-800">
                       <div className="space-y-0.5">
@@ -696,194 +996,416 @@ export const EarTagManager: React.FC<EarTagManagerProps> = ({
         </div>
       )}
 
-      {/* 定位耳标独立表单弹窗 */}
-      {modalOpen && (
+      {/* ===================== 弹窗 1：新增 / 编辑定位耳标 ===================== */}
+      {formModalOpen && (
         <div
           className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-50 p-4"
-          onClick={() => setModalOpen(false)}
+          onClick={() => setFormModalOpen(false)}
         >
           <div
-            className="bg-white rounded-2xl border border-[#d6e4db] shadow-2xl w-full max-w-2xl overflow-hidden"
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  {editingId ? '编辑定位耳标档案' : '新增定位耳标入库'}
+                  {editingDevice ? '编辑定位耳标' : '新增定位耳标'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  配置耳标 RFID 编号、鹿只绑定关系、测温精度与定位心跳上报参数
+                  维护耳标编号及可选鹿只绑定关系（设备在线状态与电量由终端实时上报）
                 </p>
               </div>
               <button
-                onClick={() => setModalOpen(false)}
+                type="button"
+                onClick={() => setFormModalOpen(false)}
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">耳标编号 (RFID) *</label>
-                  <input
-                    type="text"
-                    required
-                    value={formState.code}
-                    onChange={(e) => setFormState({ ...formState, code: e.target.value })}
-                    placeholder="如 E501-R1-0201"
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">耳标名称 *</label>
-                  <input
-                    type="text"
-                    required
-                    value={formState.name}
-                    onChange={(e) => setFormState({ ...formState, name: e.target.value })}
-                    placeholder="如 皮下测温定位耳标#201"
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">硬件型号</label>
-                  <select
-                    value={formState.model}
-                    onChange={(e) => setFormState({ ...formState, model: e.target.value })}
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  >
-                    <option value="E501-R1">E501-R1 (皮下测温+计步+UHF/BLE双模)</option>
-                    <option value="E501-R2">E501-R2 (轻量化定位计步耳标)</option>
-                    <option value="E502-PRO">E502-PRO (后山广域长续航定位耳标)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">通信频段协议</label>
-                  <select
-                    value={formState.rfBand}
-                    onChange={(e) => setFormState({ ...formState, rfBand: e.target.value })}
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  >
-                    <option value="840-960MHz UHF + BLE 5.2">840-960MHz UHF + BLE 5.2</option>
-                    <option value="902-928MHz UHF 无源">902-928MHz UHF 无源</option>
-                    <option value="2.4GHz BLE 5.2 有源定位">2.4GHz BLE 5.2 有源定位</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">绑定鹿只档案</label>
-                  <select
-                    value={formState.boundDeerId}
-                    onChange={(e) => {
-                      const deer = deers.find((d) => d.id === e.target.value);
-                      setFormState({
-                        ...formState,
-                        boundDeerId: e.target.value,
-                        houseName: deer ? deer.houseName : formState.houseName,
-                      });
-                    }}
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  >
-                    <option value="">暂不绑定（库存待领用）</option>
-                    {deers.slice(0, 60).map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.earTagId} · {d.name} ({d.houseName})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">所属圈舍区域</label>
-                  <select
-                    value={formState.houseName}
-                    onChange={(e) => setFormState({ ...formState, houseName: e.target.value })}
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  >
-                    {houses.map((h) => (
-                      <option key={h.id} value={h.name}>
-                        {h.name}
-                      </option>
-                    ))}
-                    <option value="后山放牧外围区">后山放牧外围区</option>
-                    <option value="库房备用耳标箱">库房备用耳标箱</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">测温精度 / 上报心跳周期</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={formState.tempAccuracy}
-                      onChange={(e) => setFormState({ ...formState, tempAccuracy: e.target.value })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="±0.1℃">±0.1℃ 医用级</option>
-                      <option value="±0.2℃">±0.2℃ 标准级</option>
-                    </select>
-                    <select
-                      value={formState.reportIntervalMin}
-                      onChange={(e) =>
-                        setFormState({ ...formState, reportIntervalMin: Number(e.target.value) })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value={5}>每 5 分钟</option>
-                      <option value={15}>每 15 分钟</option>
-                      <option value={60}>每 60 分钟整点</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">电量 (%) / 通信状态</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={formState.battery}
-                      onChange={(e) => setFormState({ ...formState, battery: Number(e.target.value) })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                    <select
-                      value={formState.status}
-                      onChange={(e) =>
-                        setFormState({
-                          ...formState,
-                          status: e.target.value as 'online' | 'offline' | 'alert',
-                        })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="online">正常上报</option>
-                      <option value="alert">告警关注</option>
-                      <option value="offline">离线</option>
-                    </select>
-                  </div>
-                </div>
+            <form onSubmit={handleSubmitForm} className="p-5 space-y-4 text-xs">
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">耳标编号 *</label>
+                <input
+                  type="text"
+                  required
+                  value={formState.code}
+                  onChange={(e) => {
+                    setFormState({ ...formState, code: e.target.value });
+                    setFormError(null);
+                  }}
+                  placeholder="如 E501-R1-0210 或 261019000201"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none"
+                />
               </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  绑定鹿只 <span className="font-normal text-slate-400">（可选，也可后续在列表操作）</span>
+                </label>
+                <select
+                  value={formState.bindDeerId}
+                  onChange={(e) => setFormState({ ...formState, bindDeerId: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none"
+                >
+                  <option value="">暂不绑定（未使用 · 库存空闲）</option>
+                  {deers.slice(0, 80).map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} · {d.houseName}
+                      {d.earTagId && d.earTagId !== '未绑定' && d.earTagId !== formState.code
+                        ? ` [当前已绑 ${d.earTagId}]`
+                        : ' [待绑]'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {formError && <p className="text-xs text-rose-600 font-medium">{formError}</p>}
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={() => setFormModalOpen(false)}
                   className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 font-medium cursor-pointer"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
                 >
-                  {editingId ? '保存修改' : '确认入库'}
+                  {editingDevice ? '保存修改' : '确认新增'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== 弹窗 2：查看耳标详情 ===================== */}
+      {viewingDevice && (() => {
+        const boundDeer = getBoundDeer(viewingDevice);
+        const isBound = Boolean(boundDeer);
+        const isLow = typeof viewingDevice.battery === 'number' && viewingDevice.battery < 30;
+        const isOnline = viewingDevice.status === 'online';
+        return (
+          <div
+            className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+            onClick={() => setViewingDeviceId(null)}
+          >
+            <div
+              className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">定位耳标详情</h3>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                      isBound
+                        ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                        : 'bg-rose-50 text-rose-600 border border-rose-200'
+                    }`}
+                  >
+                    {isBound ? '已使用' : '未使用'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingDeviceId(null)}
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 grid grid-cols-2 gap-3 text-xs">
+                <div className="bg-slate-50 rounded-lg p-3">
+                  <div className="text-slate-400 mb-1">耳标编号</div>
+                  <div className="font-mono font-bold text-slate-900">{viewingDevice.code}</div>
+                </div>
+                <div className="bg-slate-50 rounded-lg p-3">
+                  <div className="text-slate-400 mb-1">标签状态</div>
+                  <div className={`font-semibold ${isBound ? 'text-blue-600' : 'text-rose-500'}`}>
+                    {isBound ? '已使用 (已绑定鹿只)' : '未使用 (库存空闲)'}
+                  </div>
+                </div>
+                <div className="bg-slate-50 rounded-lg p-3">
+                  <div className="text-slate-400 mb-1">鹿只名称</div>
+                  <div className="font-medium text-slate-900">
+                    {boundDeer ? boundDeer.name : '-'}
+                  </div>
+                </div>
+                <div className="bg-slate-50 rounded-lg p-3">
+                  <div className="text-slate-400 mb-1">所属鹿舍</div>
+                  <div className="font-medium text-slate-900">
+                    {boundDeer ? boundDeer.houseName : '-'}
+                  </div>
+                </div>
+                <div className="bg-slate-50 rounded-lg p-3">
+                  <div className="text-slate-400 mb-1">电量</div>
+                  <div className={`font-semibold ${isLow ? 'text-rose-600' : 'text-emerald-600'}`}>
+                    {isLow ? '低电量' : '正常电量'}
+                  </div>
+                </div>
+                <div className="bg-slate-50 rounded-lg p-3">
+                  <div className="text-slate-400 mb-1">设备状态</div>
+                  <div className={`font-medium ${isOnline ? 'text-emerald-600' : 'text-slate-500'}`}>
+                    {isOnline ? '在线' : '离线'}
+                  </div>
+                </div>
+                <div className="col-span-2 bg-slate-50 rounded-lg p-3">
+                  <div className="text-slate-400 mb-1">最后更新时间</div>
+                  <div className="font-mono text-slate-700">{viewingDevice.lastActive || '-'}</div>
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = viewingDevice;
+                      setViewingDeviceId(null);
+                      openEditModal(target);
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-medium cursor-pointer"
+                  >
+                    编辑标签
+                  </button>
+                  {isBound && boundDeer ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = viewingDevice;
+                        setViewingDeviceId(null);
+                        setUnbindingTarget({ device: target, deer: boundDeer });
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Unlink className="w-3.5 h-3.5" />
+                      <span>解绑鹿只</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = viewingDevice;
+                        setViewingDeviceId(null);
+                        openBindModal(target);
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>绑定鹿只</span>
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingDeviceId(null)}
+                  className="px-4 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 font-medium cursor-pointer"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ===================== 弹窗 3：绑定鹿只 ===================== */}
+      {bindingDevice && (
+        <div
+          className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          onClick={() => setBindingDevice(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">绑定定位耳标至鹿只</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  当前耳标编号：<span className="font-mono font-bold text-blue-600">{bindingDevice.code}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBindingDevice(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={bindDeerSearch}
+                  onChange={(e) => setBindDeerSearch(e.target.value)}
+                  placeholder="搜索鹿只名称 / 所属鹿舍 / 原耳标编号..."
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-800 focus:bg-white focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                {candidateDeers.slice(0, 60).map((deer) => {
+                  const isUnbound = !deer.earTagId || deer.earTagId === '未绑定';
+                  const isSelected = selectedBindDeerId === deer.id;
+                  return (
+                    <label
+                      key={deer.id}
+                      onClick={() => setSelectedBindDeerId(deer.id)}
+                      className={`px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                        isSelected ? 'bg-blue-50/80' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="radio"
+                          name="bind-deer-select"
+                          checked={isSelected}
+                          onChange={() => setSelectedBindDeerId(deer.id)}
+                          className="text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">{deer.name}</div>
+                          <div className="text-[11px] text-slate-500 truncate">{deer.houseName}</div>
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[11px] px-2 py-0.5 rounded-full shrink-0 ${
+                          isUnbound
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium'
+                            : 'bg-amber-50 text-amber-700 border border-amber-200 font-mono'
+                        }`}
+                      >
+                        {isUnbound ? '未绑定' : `原绑 ${deer.earTagId}`}
+                      </span>
+                    </label>
+                  );
+                })}
+                {candidateDeers.length === 0 && (
+                  <div className="py-8 text-center text-slate-400">未找到匹配的鹿只档案</div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setBindingDevice(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 font-medium cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={!selectedBindDeerId}
+                onClick={handleConfirmBind}
+                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-semibold cursor-pointer"
+              >
+                确认绑定
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== 弹窗 4：解绑确认 ===================== */}
+      {unbindingTarget && (
+        <div
+          className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          onClick={() => setUnbindingTarget(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 space-y-3 text-xs">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center shrink-0">
+                  <Unlink className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">确认解除耳标绑定？</h3>
+                  <p className="text-slate-600 mt-1 leading-relaxed">
+                    解除后，耳标 <strong className="font-mono text-slate-900">{unbindingTarget.device.code}</strong> 将恢复为
+                    <span className="text-rose-500 font-medium">「未使用 (库存空闲)」</span>状态，鹿只{' '}
+                    <strong className="text-slate-900">{unbindingTarget.deer.name}</strong>（{unbindingTarget.deer.houseName}）将置为未绑定耳标。
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setUnbindingTarget(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 font-medium cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmUnbind}
+                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+              >
+                确认解绑
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== 弹窗 5：删除确认 ===================== */}
+      {deletingDevice && (
+        <div
+          className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          onClick={() => setDeletingDevice(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 space-y-3 text-xs">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">确认删除该定位耳标？</h3>
+                  <p className="text-slate-600 mt-1 leading-relaxed">
+                    即将删除耳标 <strong className="font-mono text-slate-900">{deletingDevice.code}</strong>。
+                    {getBoundDeer(deletingDevice)
+                      ? `该耳标当前已绑定鹿只「${getBoundDeer(deletingDevice)?.name}」，删除将同时自动解除绑定关系。`
+                      : '删除后该耳标记录将从库存台账中移除。'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setDeletingDevice(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 font-medium cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+              >
+                确认删除
+              </button>
+            </div>
           </div>
         </div>
       )}

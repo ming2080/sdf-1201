@@ -23,18 +23,24 @@ export interface DeerRecord {
   inSafeZone: boolean;
   rfidUid: string;
   entryDate: string;
+  creator?: string; // 建档人
   batchNo: string;
   healthNote?: string;
   estrusScore: number; // 发情指数 0-100
   lastModifyCode?: string; // 最近一次PDA/后台修改编号
 }
 
+export type HouseArchiveDeerAction = 'transfer_target' | 'unassign' | 'keep_readonly';
+
 export interface HouseInfo {
   id: string;
   name: string;
-  type: '公鹿舍' | '母鹿舍' | '育成鹿舍' | '隔离/产房';
+  type: '公鹿舍' | '母鹿舍' | '育成鹿舍' | '隔离/产房' | '综合鹿舍';
   capacity: number;
   currentCount: number;
+  penCount?: number; // 栏位数量
+  manager?: string; // 责任饲养员/负责人
+  note?: string; // 鹿舍备注说明
   tempSensorId: string;
   cameraIds: string[];
   hostId: string; // 测温/定位基站ID
@@ -45,6 +51,13 @@ export interface HouseInfo {
   co2: number; // 二氧化碳 ppm
   pm25: number;
   status: 'normal' | 'warning' | 'danger';
+  archived?: boolean;
+  archivedAt?: string;
+  archiveReason?: string;
+  archiveOperator?: string;
+  archiveDeerAction?: HouseArchiveDeerAction;
+  archiveTargetHouseName?: string;
+  archiveHandledCount?: number;
 }
 
 export interface DeviceInfo {
@@ -54,6 +67,12 @@ export interface DeviceInfo {
   category: '环境设备' | '可视化设备' | 'PDA设备' | '耳标设备' | '其他设备';
   baseName: string;
   houseName: string;
+  installLocation?: string; // 安装位置
+  modelX?: number; // 三维模型 X 坐标
+  modelY?: number; // 三维模型 Y 坐标（高程）
+  modelZ?: number; // 三维模型 Z 坐标
+  mapX?: number; // 地图百分比 X (0-100)
+  mapY?: number; // 地图百分比 Y (0-100)
   slotNo?: string; // 机位号
   type: string;
   model: string;
@@ -95,33 +114,100 @@ export interface SensorDataRecord {
 export interface AlarmItem {
   id: string;
   title: string;
-  level: 'CRITICAL' | 'WARNING' | 'INFO'; // 紧急/重要/提醒
-  sourceType: '环境异常' | '异常行为' | '体温异常' | '越界告警' | '设备离线';
-  houseName: string;
+  level: 'CRITICAL' | 'WARNING' | 'INFO'; // 紧急(高)/重要(中)/提醒(低)
+  sourceType: '鹿只体温异常' | '鹿舍气体检测异常' | '越界告警';
+  strategyName?: string; // 触发策略名称
+  houseName: string; // 关联鹿舍/场区
+  areaName?: string; // 发生区域（具体栏位/通道/边界）
+  targetObject?: string; // 告警对象（如鹿只名称或监测点）
+  deviceCode?: string; // 关联设备编号（耳标号/传感器号/基站号）
   deerTagId?: string;
   description: string;
   occurredTime: string;
-  status: 'pending' | 'processing' | 'resolved';
+  status: 'pending' | 'processing' | 'resolved' | 'false_positive';
   channel: ('APP' | 'SMS' | 'WECHAT')[];
   handler?: string;
   handleTime?: string;
   handleAction?: string;
   handleResult?: string;
+  falsePositiveReason?: string;
   snapshotUrl?: string;
+}
+
+export type AlarmStrategyType = '鹿只体温异常' | '鹿舍气体检测异常' | '越界告警';
+
+export type AlarmLevelLabel = '低' | '中' | '高';
+
+export type AlarmConditionOperator = '>' | '>=' | '<' | '<=' | '=';
+
+export type AlarmNotifyMethod = 'sound_light' | 'sms';
+
+export type EscalationTimeUnit = '秒' | '分钟' | '小时';
+
+export interface AlarmScopeCondition {
+  id: string;
+  field: string; // 区域类型 / 鹿只范围字段
+  operator: '是' | '不是';
+  value: string;
+}
+
+export interface AlarmEscalationRule {
+  level: AlarmLevelLabel;
+  target: string; // 通知对象
+  countdownValue?: number; // 触发升级倒计时数值（高级别无需升级）
+  countdownUnit?: EscalationTimeUnit; // 触发升级倒计时单位
+}
+
+export interface AlarmRuleVersionRecord {
+  version: string; // 如 V1.0, V2.0
+  savedAt: string; // 保存时间 YYYY-MM-DD HH:mm:ss
+  changeSummary: string; // 本次变更说明
+  snapshot: {
+    name: string;
+    strategyType: AlarmStrategyType;
+    alarmLevel: AlarmLevelLabel;
+    areaConditions: AlarmScopeCondition[];
+    deerConditions: AlarmScopeCondition[];
+    conditionField: string;
+    operator: AlarmConditionOperator;
+    threshold: number;
+    unit: string;
+    escalations: AlarmEscalationRule[];
+    notifyMethods: AlarmNotifyMethod[];
+    repeatAlarm: boolean;
+    repeatIntervalMinutes?: number;
+    effectiveCycle: 'permanent' | 'custom';
+    customStartDate?: string;
+    customEndDate?: string;
+    customTimeRange?: string;
+    enabled: boolean;
+  };
 }
 
 export interface AlarmRule {
   id: string;
-  name: string;
-  category: string;
-  metric: string;
-  operator: '>' | '<' | '=' | 'BETWEEN';
-  threshold: number | [number, number];
-  unit: string;
-  level: 'CRITICAL' | 'WARNING' | 'INFO';
-  enabled: boolean;
-  pushChannels: ('APP' | 'SMS' | 'WECHAT')[];
-  notifyRoles: string[];
+  version: string; // 当前生效版本号，如 V1.0, V2.0
+  name: string; // 告警策略名称
+  strategyType: AlarmStrategyType; // 策略类型
+  alarmLevel: AlarmLevelLabel; // 告警级别：低 / 中 / 高
+  areaConditions: AlarmScopeCondition[]; // 区域范围（并且条件）
+  deerConditions: AlarmScopeCondition[]; // 鹿只范围（并且条件）
+  conditionField: string; // 策略条件指标名称
+  operator: AlarmConditionOperator; // 策略条件运算符
+  threshold: number; // 策略条件阈值
+  unit: string; // 单位（℃ / ppm / 分钟 / 次 / 米）
+  escalations: AlarmEscalationRule[]; // 通知人员（低/中/高三级）
+  notifyMethods: AlarmNotifyMethod[]; // 通知方式（声光报警通知 / 发送短信通知）
+  repeatAlarm: boolean; // 告警间隔：是否重复告警
+  repeatIntervalMinutes?: number; // 重复告警间隔（分钟）
+  effectiveCycle: 'permanent' | 'custom'; // 生效周期：永久 / 自定义
+  customStartDate?: string; // 自定义开始日期 YYYY-MM-DD
+  customEndDate?: string; // 自定义结束日期 YYYY-MM-DD
+  customTimeRange?: string; // 自定义每日时段 HH:mm-HH:mm
+  enabled: boolean; // 状态：启用 / 禁用
+  createdAt: string; // 创建时间 YYYY-MM-DD HH:mm:ss
+  updatedAt: string; // 最近修改时间 YYYY-MM-DD HH:mm:ss
+  versionHistory?: AlarmRuleVersionRecord[]; // 版本历史记录
 }
 
 export interface FenceZone {
@@ -131,6 +217,44 @@ export interface FenceZone {
   color: string;
   status: 'active' | 'warning';
   alertCount: number;
+}
+
+export type ElectronicFenceType = '作业区' | '放牧区' | '禁入区' | '隔离区' | '危险区';
+
+export type ElectronicFenceShape = '自定义' | '矩形' | '圆形';
+
+export interface ElectronicFencePoint {
+  x: number; // 地图百分比 X (0-100)
+  y: number; // 地图百分比 Y (0-100)
+}
+
+export interface ElectronicFenceCircle {
+  cx: number;
+  cy: number;
+  radius: number; // 百分比半径
+}
+
+export interface ElectronicFenceDeviceRef {
+  id: string;
+  code: string;
+  name: string;
+  category: string;
+  location: string;
+  status: 'online' | 'offline' | 'alert';
+}
+
+export interface ElectronicFenceRecord {
+  id: string;
+  code: string; // 围栏编号，如 WL202611030001
+  name: string; // 围栏名称
+  fenceType: ElectronicFenceType; // 围栏类型
+  color: string; // 围栏颜色 HEX，如 #ef4444
+  shape: ElectronicFenceShape; // 围栏形状：自定义 / 矩形 / 圆形
+  enabled: boolean; // 启用状态：true 启用 / false 禁用
+  createdAt: string; // 创建时间 YYYY-MM-DD HH:mm:ss
+  points: ElectronicFencePoint[]; // 自定义多边形顶点或矩形四角点
+  circle?: ElectronicFenceCircle; // 圆形围栏圆心与半径
+  associatedDevices: ElectronicFenceDeviceRef[]; // 关联设备信息
 }
 
 export interface TransferRecord {
@@ -156,10 +280,19 @@ export interface CameraPoint {
   name: string;
   zone: string;
   locationDesc: string;
+  installLocation?: string; // 安装位置
   x: number; // 地图百分比 X (0-100)
   y: number; // 地图百分比 Y (0-100)
+  modelX?: number; // 三维模型 X 坐标
+  modelY?: number; // 三维模型 Y 坐标（高程）
+  modelZ?: number; // 三维模型 Z 坐标
   status: 'online' | 'offline' | 'alert';
-  streamUrl: string;
+  username?: string; // 登录名
+  password?: string; // 登录密码
+  apiUrl?: string; // API 接口
+  streamUrl: string; // 输入流地址
+  outputStreamUrl?: string; // 输出流地址
+  playUrl?: string; // 播放地址
   snapshotImage: string;
   fps: number;
   resolution: string;
@@ -197,6 +330,10 @@ export interface BaseStationZone {
   id: string;
   code: string;
   name: string;
+  installLocation?: string; // 基站安装位置
+  modelX?: number; // 三维模型 X 坐标
+  modelY?: number; // 三维模型 Y 坐标（高程）
+  modelZ?: number; // 三维模型 Z 坐标
   shortLabel: string;
   zoneType: 'house' | 'mountain';
   houseId?: string;
@@ -213,6 +350,14 @@ export interface BaseStationZone {
   commMode?: '4G CAT.1' | 'LoRaWAN' | '以太网';
   syncIntervalMin?: number;
   status?: 'online' | 'offline' | 'alert';
+}
+
+export interface DeerBreedRecord {
+  id: string;
+  code: string; // 鹿种编号
+  name: string; // 鹿种名称
+  createdAt: string; // 创建时间
+  description: string; // 描述
 }
 
 export interface PdaModificationRecord {

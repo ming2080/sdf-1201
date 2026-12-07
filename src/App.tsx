@@ -7,6 +7,8 @@ import React, { useState } from 'react';
 import {
   MOCK_DEERS,
   MOCK_HOUSES,
+  MOCK_DEER_BREEDS,
+  MOCK_ELECTRONIC_FENCES,
   MOCK_DEVICES,
   MOCK_ENV_DATA,
   MOCK_VIDEO_DATA,
@@ -26,6 +28,7 @@ import {
 import {
   DeerRecord,
   HouseInfo,
+  HouseArchiveDeerAction,
   DeviceInfo,
   AlarmItem,
   AlarmRule,
@@ -36,6 +39,8 @@ import {
   PassageReadRecord,
   BaseStationZone,
   PdaModificationRecord,
+  DeerBreedRecord,
+  ElectronicFenceRecord,
 } from './types/deer';
 import { TopNavKey } from './components/common/TechHeader';
 import { CockpitDashboard, CockpitUserInfo } from './components/dashboard/CockpitDashboard';
@@ -43,10 +48,14 @@ import { LoginView } from './components/auth/LoginView';
 import { ManagementPlatform, ManagementTopNavKey } from './components/management/ManagementPlatform';
 import { DeviceManagerTabKey } from './components/management/IotDeviceManager';
 import { MobileAppSimulator } from './components/mobile/MobileAppSimulator';
-import { SystemTopology } from './components/topology/SystemTopology';
 import { ProductSpecs } from './components/spec/ProductSpecs';
 import { SystemLayout } from './components/layout/SystemLayout';
-import { Thermometer, Footprints, Activity, X, Clock } from 'lucide-react';
+import { Thermometer, Footprints, X, Clock } from 'lucide-react';
+
+const formatDateTimeSeconds = (date: Date) => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+};
 
 export default function App() {
   // 一级顶部导航状态
@@ -59,6 +68,8 @@ export default function App() {
   // 核心业务数据状态
   const [deers, setDeers] = useState<DeerRecord[]>(MOCK_DEERS);
   const [houses, setHouses] = useState<HouseInfo[]>(MOCK_HOUSES);
+  const [breeds, setBreeds] = useState<DeerBreedRecord[]>(MOCK_DEER_BREEDS);
+  const [fences, setFences] = useState<ElectronicFenceRecord[]>(MOCK_ELECTRONIC_FENCES);
   const [devices, setDevices] = useState<DeviceInfo[]>(MOCK_DEVICES);
   const [alarms, setAlarms] = useState<AlarmItem[]>(MOCK_ALARMS);
   const [rules, setRules] = useState<AlarmRule[]>(MOCK_ALARM_RULES);
@@ -135,9 +146,12 @@ export default function App() {
       if (menuKey === 'iot-env-data') setDeviceManagerTab('env');
       else if (menuKey === 'iot-video-data') setDeviceManagerTab('video');
       else setDeviceManagerTab('passage_reader');
+    } else if (menuKey.startsWith('fence')) {
+      setCurrentTopNav('fence');
+      setCurrentSubNav('fence-definition');
     } else if (menuKey.startsWith('alarm')) {
       setCurrentTopNav('alarm');
-      setCurrentSubNav(menuKey);
+      setCurrentSubNav(menuKey === 'alarm-feedback' ? 'alarm-feedback' : 'alarm-rules');
     } else {
       setCurrentSubNav(menuKey);
     }
@@ -148,7 +162,10 @@ export default function App() {
     const id = `deer-${Date.now()}`;
     const tagNum = String(deers.length + 1).padStart(4, '0');
     const earTagId = newDeer.earTagId || `E501-R1-${tagNum}`;
-    const house = houses.find((h) => h.id === newDeer.houseId) || houses[0];
+    const house =
+      houses.find((h) => h.id === newDeer.houseId && !h.archived) ||
+      houses.find((h) => !h.archived) ||
+      houses[0];
 
     const fullDeer: DeerRecord = {
       id,
@@ -172,7 +189,8 @@ export default function App() {
       posY: 34 + Math.random() * 18,
       inSafeZone: true,
       rfidUid: `RFID-${Math.random().toString(36).substring(2, 10).toUpperCase()}`,
-      entryDate: new Date().toISOString().split('T')[0],
+      entryDate: formatDateTimeSeconds(new Date()),
+      creator: currentUser.name,
       batchNo: `BATCH-2026-${String(Math.floor(Math.random() * 100)).padStart(3, '0')}`,
       healthNote: '入库初检各项生理指标正常',
       estrusScore: 10,
@@ -185,26 +203,34 @@ export default function App() {
   };
 
   // 2. 批量新增鹿只
-  const handleBatchAddDeers = (count: number, breed: '梅花鹿' | '马鹿', houseId: string) => {
-    const house = houses.find((h) => h.id === houseId) || houses[0];
+  const handleBatchAddDeers = (
+    count: number,
+    breed: '梅花鹿' | '马鹿' | '白鹿',
+    houseId: string
+  ) => {
+    const safeCount = Math.max(1, Math.min(100, Math.floor(count || 1)));
+    const house =
+      houses.find((h) => h.id === houseId && !h.archived) ||
+      houses.find((h) => !h.archived) ||
+      houses[0];
     const newBatch: DeerRecord[] = [];
+    const entryTime = formatDateTimeSeconds(new Date());
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < safeCount; i++) {
       const idx = deers.length + i + 1;
-      const tagNum = String(idx).padStart(4, '0');
-      const earTagId = `E501-R1-${tagNum}`;
+      const seqNum = String(idx).padStart(4, '0');
 
       newBatch.push({
         id: `deer-batch-${Date.now()}-${i}`,
-        earTagId,
-        name: `${breed}-${tagNum}号`,
+        earTagId: '未绑定',
+        name: `${breed}-${seqNum}号`,
         breed,
         gender: i % 2 === 0 ? '公' : '母',
         ageMonths: 18 + Math.floor(Math.random() * 12),
         weightKg:
-          breed === '梅花鹿'
-            ? 110 + Math.floor(Math.random() * 25)
-            : 180 + Math.floor(Math.random() * 40),
+          breed === '马鹿'
+            ? 180 + Math.floor(Math.random() * 40)
+            : 110 + Math.floor(Math.random() * 25),
         houseId: house.id,
         houseName: house.name,
         penNo: `${house.name.slice(0, 2)}-B${(i % 8) + 1}`,
@@ -218,8 +244,9 @@ export default function App() {
         posX: 38 + Math.random() * 16,
         posY: 34 + Math.random() * 18,
         inSafeZone: true,
-        rfidUid: `RFID-${Math.random().toString(36).substring(2, 10).toUpperCase()}`,
-        entryDate: new Date().toISOString().split('T')[0],
+        rfidUid: '',
+        entryDate: entryTime,
+        creator: currentUser.name,
         batchNo: `BATCH-2026-IMP`,
         healthNote: '批量采购检疫合格',
         estrusScore: 12,
@@ -228,8 +255,170 @@ export default function App() {
 
     setDeers((prev) => [...newBatch, ...prev]);
     setHouses((prev) =>
-      prev.map((h) => (h.id === house.id ? { ...h, currentCount: h.currentCount + count } : h))
+      prev.map((h) => (h.id === house.id ? { ...h, currentCount: h.currentCount + safeCount } : h))
     );
+  };
+
+  // 2.5 编辑更新鹿只信息
+  const handleUpdateDeer = (deerId: string, updates: Partial<DeerRecord>) => {
+    const existing = deers.find((d) => d.id === deerId);
+    if (!existing) return;
+
+    const targetHouse = updates.houseId
+      ? houses.find((h) => h.id === updates.houseId)
+      : undefined;
+
+    const nextDeer: DeerRecord = {
+      ...existing,
+      ...updates,
+      houseName: targetHouse ? targetHouse.name : (updates.houseName ?? existing.houseName),
+    };
+
+    setDeers((prev) => prev.map((d) => (d.id === deerId ? nextDeer : d)));
+    setSelectedDeer((prev) => (prev && prev.id === deerId ? nextDeer : prev));
+
+    if (updates.houseId && updates.houseId !== existing.houseId) {
+      setHouses((prev) =>
+        prev.map((h) => {
+          if (h.id === existing.houseId) {
+            return { ...h, currentCount: Math.max(0, h.currentCount - 1) };
+          }
+          if (h.id === updates.houseId) {
+            return { ...h, currentCount: h.currentCount + 1 };
+          }
+          return h;
+        })
+      );
+    }
+  };
+
+  // 2.6 绑定耳标到指定鹿只（同步耳标设备库绑定关系）
+  const handleBindEarTag = (deerId: string, earTagId: string) => {
+    const cleanTag = earTagId.trim();
+    if (!cleanTag) return;
+    const deer = deers.find((d) => d.id === deerId);
+    if (!deer) return;
+
+    const oldTagOfDeer = deer.earTagId;
+    const nowText = new Date().toLocaleString('zh-CN', { hour12: false }).replace(/\//g, '-');
+    const generatedRfid =
+      deer.rfidUid || `RFID-900M-${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
+
+    setDeers((prev) =>
+      prev.map((d) => {
+        if (d.id === deerId) {
+          return { ...d, earTagId: cleanTag, rfidUid: generatedRfid };
+        }
+        // 若该耳标原先绑定在其他鹿只上，自动解除原鹿只绑定
+        if (d.earTagId === cleanTag) {
+          return { ...d, earTagId: '未绑定', rfidUid: '' };
+        }
+        return d;
+      })
+    );
+    setSelectedDeer((prev) =>
+      prev && prev.id === deerId ? { ...prev, earTagId: cleanTag, rfidUid: generatedRfid } : prev
+    );
+
+    setDevices((prev) => {
+      const exists = prev.some((dev) => dev.category === '耳标设备' && dev.code === cleanTag);
+      const updated = prev.map((dev) => {
+        if (dev.category === '耳标设备' && dev.code === cleanTag) {
+          return {
+            ...dev,
+            houseName: deer.houseName,
+            status: 'online' as const,
+            battery: dev.battery ?? 100,
+            lastActive: nowText,
+            extraData: { ...dev.extraData, boundDeerId: deer.id },
+          };
+        }
+        // 若该鹿只原先绑定了其他耳标，释放原耳标的绑定记录
+        if (
+          dev.category === '耳标设备' &&
+          oldTagOfDeer &&
+          oldTagOfDeer !== '未绑定' &&
+          oldTagOfDeer !== cleanTag &&
+          dev.code === oldTagOfDeer
+        ) {
+          const nextExtra = { ...(dev.extraData || {}) };
+          delete nextExtra.boundDeerId;
+          return { ...dev, lastActive: nowText, extraData: nextExtra };
+        }
+        return dev;
+      });
+      if (exists) return updated;
+
+      const newTagDevice: DeviceInfo = {
+        id: `TAG-DEV-${Date.now()}`,
+        code: cleanTag,
+        name: `定位耳标(${cleanTag.slice(-4)})`,
+        category: '耳标设备',
+        baseName: '南平庭春鹿业',
+        houseName: deer.houseName,
+        type: '皮下测温RFID耳标 (±0.1℃)',
+        model: 'E501-R1',
+        status: 'online',
+        battery: 100,
+        signalStrength: -55,
+        firmwareVersion: 'v1.2-BLE',
+        lastActive: nowText,
+        extraData: { boundDeerId: deer.id },
+      };
+      return [newTagDevice, ...updated];
+    });
+  };
+
+  // 2.7 回收鹿只耳标（将鹿只置为未绑定，并释放耳标为待领用状态）
+  const handleRecycleEarTag = (deerId: string) => {
+    const deer = deers.find((d) => d.id === deerId);
+    if (!deer) return;
+    const oldTag = deer.earTagId;
+    const nowText = new Date().toLocaleString('zh-CN', { hour12: false }).replace(/\//g, '-');
+
+    setDeers((prev) =>
+      prev.map((d) => (d.id === deerId ? { ...d, earTagId: '未绑定', rfidUid: '' } : d))
+    );
+    setSelectedDeer((prev) =>
+      prev && prev.id === deerId ? { ...prev, earTagId: '未绑定', rfidUid: '' } : prev
+    );
+
+    if (oldTag && oldTag !== '未绑定') {
+      setDevices((prev) => {
+        const exists = prev.some((dev) => dev.category === '耳标设备' && dev.code === oldTag);
+        if (exists) {
+          return prev.map((dev) => {
+            if (dev.category === '耳标设备' && dev.code === oldTag) {
+              const nextExtra = { ...(dev.extraData || {}) };
+              delete nextExtra.boundDeerId;
+              return {
+                ...dev,
+                status: 'offline' as const,
+                lastActive: nowText,
+                extraData: nextExtra,
+              };
+            }
+            return dev;
+          });
+        }
+        const recycledDevice: DeviceInfo = {
+          id: `TAG-DEV-${Date.now()}`,
+          code: oldTag,
+          name: `定位耳标(${oldTag.slice(-4)})`,
+          category: '耳标设备',
+          baseName: '南平庭春鹿业',
+          houseName: '耳标耗材库房',
+          type: '皮下测温RFID耳标 (±0.1℃)',
+          model: 'E501-R1',
+          status: 'offline',
+          battery: 95,
+          signalStrength: -58,
+          firmwareVersion: 'v1.2-BLE',
+          lastActive: nowText,
+        };
+        return [recycledDevice, ...prev];
+      });
+    }
   };
 
   // 3. 转舍/调群
@@ -354,6 +543,22 @@ export default function App() {
     if (updates.name !== undefined && updates.name !== existing.name) {
       changes.push({ field: '鹿只名称', before: existing.name, after: updates.name });
     }
+    if (updates.earTagId !== undefined && updates.earTagId !== existing.earTagId) {
+      changes.push({ field: '耳标编码', before: existing.earTagId, after: updates.earTagId });
+    }
+    if (updates.breed !== undefined && updates.breed !== existing.breed) {
+      changes.push({ field: '品种类型', before: existing.breed, after: updates.breed });
+    }
+    if (updates.gender !== undefined && updates.gender !== existing.gender) {
+      changes.push({ field: '性别', before: existing.gender, after: updates.gender });
+    }
+    if (updates.temperature !== undefined && updates.temperature !== existing.temperature) {
+      changes.push({
+        field: '当前体征(℃)',
+        before: `${existing.temperature}℃`,
+        after: `${updates.temperature}℃`,
+      });
+    }
     if (updates.weightKg !== undefined && updates.weightKg !== existing.weightKg) {
       changes.push({
         field: '体重(kg)',
@@ -370,20 +575,21 @@ export default function App() {
     }
     if (updates.houseId !== undefined && updates.houseId !== existing.houseId) {
       changes.push({
-        field: '所在圈舍',
+        field: '养殖所在圈舍区域',
         before: existing.houseName,
         after: updates.houseName || updates.houseId,
       });
     }
-    if (updates.penNo !== undefined && updates.penNo !== existing.penNo) {
-      changes.push({ field: '栏位号', before: existing.penNo, after: updates.penNo });
-    }
-    if (updates.status !== undefined && updates.status !== existing.status) {
-      changes.push({ field: '健康状态', before: existing.status, after: updates.status });
+    if (updates.creator !== undefined && updates.creator !== (existing.creator || '')) {
+      changes.push({
+        field: '建档人',
+        before: existing.creator || '无',
+        after: updates.creator || '无',
+      });
     }
     if (updates.healthNote !== undefined && updates.healthNote !== (existing.healthNote || '')) {
       changes.push({
-        field: '健康备注',
+        field: '健康与巡检备注',
         before: existing.healthNote || '无',
         after: updates.healthNote || '无',
       });
@@ -413,9 +619,18 @@ export default function App() {
     };
 
     // 同步更新后台鹿只档案
-    setDeers((prev) =>
-      prev.map((d) => (d.id === deerId ? { ...d, ...updates, lastModifyCode: modifyCode } : d))
-    );
+    const targetHouse = updates.houseId
+      ? houses.find((h) => h.id === updates.houseId)
+      : undefined;
+    const nextDeer: DeerRecord = {
+      ...existing,
+      ...updates,
+      houseName: targetHouse ? targetHouse.name : (updates.houseName ?? existing.houseName),
+      lastModifyCode: modifyCode,
+    };
+
+    setDeers((prev) => prev.map((d) => (d.id === deerId ? nextDeer : d)));
+    setSelectedDeer((prev) => (prev && prev.id === deerId ? nextDeer : prev));
 
     // 如果切换了圈舍，同步更新圈舍计数
     if (updates.houseId && updates.houseId !== existing.houseId) {
@@ -456,9 +671,21 @@ export default function App() {
     return record;
   };
 
-  // 更新告警规则
+  // 新增或更新告警策略
+  const handleSaveRule = (rule: AlarmRule, isNew: boolean) => {
+    setRules((prev) =>
+      isNew ? [rule, ...prev] : prev.map((r) => (r.id === rule.id ? rule : r))
+    );
+  };
+
+  // 更新告警策略
   const handleUpdateRule = (updatedRule: AlarmRule) => {
     setRules((prev) => prev.map((r) => (r.id === updatedRule.id ? updatedRule : r)));
+  };
+
+  // 删除告警策略
+  const handleDeleteRule = (ruleId: string) => {
+    setRules((prev) => prev.filter((r) => r.id !== ruleId));
   };
 
   // 新增告警
@@ -483,7 +710,25 @@ export default function App() {
             handler: handler || '驻场值班员',
             handleAction: action || '已到场核验处理完毕',
             handleResult: result || '指标已平稳恢复正常，解除警报',
-            handleTime: new Date().toLocaleTimeString(),
+            handleTime: formatDateTimeSeconds(new Date()),
+          };
+        }
+        return a;
+      })
+    );
+  };
+
+  // 标记告警为误报
+  const handleMarkFalsePositive = (alarmId: string, handler?: string, reason?: string) => {
+    setAlarms((prev) =>
+      prev.map((a) => {
+        if (a.id === alarmId) {
+          return {
+            ...a,
+            status: 'false_positive',
+            handler: handler || currentUser.name,
+            falsePositiveReason: reason || '经现场复核确认属于误报，已解除警报',
+            handleTime: formatDateTimeSeconds(new Date()),
           };
         }
         return a;
@@ -495,6 +740,28 @@ export default function App() {
   const handleSaveBaseStation = (station: BaseStationZone, isNew: boolean) => {
     setBaseStations((prev) =>
       isNew ? [station, ...prev] : prev.map((bs) => (bs.id === station.id ? station : bs))
+    );
+  };
+
+  const handleSaveBreed = (breed: DeerBreedRecord, isNew: boolean) => {
+    setBreeds((prev) =>
+      isNew ? [breed, ...prev] : prev.map((b) => (b.id === breed.id ? breed : b))
+    );
+  };
+
+  const handleDeleteBreed = (breedId: string) => {
+    setBreeds((prev) => prev.filter((b) => b.id !== breedId));
+  };
+
+  const handleSaveFence = (fence: ElectronicFenceRecord, isNew: boolean) => {
+    setFences((prev) =>
+      isNew ? [fence, ...prev] : prev.map((item) => (item.id === fence.id ? fence : item))
+    );
+  };
+
+  const handleToggleFenceStatus = (fenceId: string) => {
+    setFences((prev) =>
+      prev.map((item) => (item.id === fenceId ? { ...item, enabled: !item.enabled } : item))
     );
   };
 
@@ -537,11 +804,200 @@ export default function App() {
     });
   };
 
-  const pendingAlarms = alarms.filter((a) => a.status !== 'resolved');
+  // 鹿舍新增、修改、归档与恢复启用处理器
+  const handleSaveHouse = (house: HouseInfo, isNew: boolean) => {
+    if (isNew) {
+      setHouses((prev) => [...prev, { ...house, archived: false }]);
+      return;
+    }
+
+    const existing = houses.find((h) => h.id === house.id);
+    setHouses((prev) => prev.map((h) => (h.id === house.id ? { ...h, ...house } : h)));
+
+    if (existing && existing.name !== house.name) {
+      setDeers((prev) =>
+        prev.map((d) => (d.houseId === house.id ? { ...d, houseName: house.name } : d))
+      );
+      setSelectedDeer((prev) =>
+        prev && prev.houseId === house.id ? { ...prev, houseName: house.name } : prev
+      );
+      setDevices((prev) =>
+        prev.map((dev) =>
+          dev.houseName === existing.name ? { ...dev, houseName: house.name } : dev
+        )
+      );
+    }
+  };
+
+  const handleArchiveHouse = (
+    houseId: string,
+    options: {
+      reason: string;
+      operator: string;
+      deerAction: HouseArchiveDeerAction;
+      targetHouseId?: string;
+      transferType?: TransferRecord['transferType'];
+    }
+  ) => {
+    const sourceHouse = houses.find((h) => h.id === houseId);
+    if (!sourceHouse || sourceHouse.archived) return;
+
+    const linkedDeers = deers.filter((d) => d.houseId === houseId);
+    const nowStr = formatDateTimeSeconds(new Date());
+    const cleanReason = options.reason.trim() || '鹿舍常规归档';
+    const cleanOperator = options.operator.trim() || currentUser.name;
+
+    if (linkedDeers.length > 0 && options.deerAction === 'transfer_target' && options.targetHouseId) {
+      const targetHouse = houses.find(
+        (h) => h.id === options.targetHouseId && !h.archived && h.id !== houseId
+      );
+      if (!targetHouse) return;
+
+      const transferType = options.transferType || '常规调群';
+      const newTransfers: TransferRecord[] = linkedDeers.map((d, idx) => ({
+        id: `TR-${Date.now().toString().slice(-6)}-${String(idx + 1).padStart(2, '0')}`,
+        tagId: d.earTagId,
+        deerName: d.name,
+        fromHouse: sourceHouse.name,
+        toHouse: targetHouse.name,
+        transferType,
+        operator: cleanOperator,
+        transferTime: nowStr,
+        reason: `【鹿舍归档迁移】${cleanReason}`,
+        status: '已生效',
+      }));
+
+      setTransfers((prev) => [...newTransfers, ...prev]);
+      setDeers((prev) =>
+        prev.map((d) =>
+          d.houseId === houseId
+            ? { ...d, houseId: targetHouse.id, houseName: targetHouse.name }
+            : d
+        )
+      );
+      setSelectedDeer((prev) =>
+        prev && prev.houseId === houseId
+          ? { ...prev, houseId: targetHouse.id, houseName: targetHouse.name }
+          : prev
+      );
+      setHouses((prev) =>
+        prev.map((h) => {
+          if (h.id === houseId) {
+            return {
+              ...h,
+              currentCount: 0,
+              archived: true,
+              archivedAt: nowStr,
+              archiveReason: cleanReason,
+              archiveOperator: cleanOperator,
+              archiveDeerAction: 'transfer_target',
+              archiveTargetHouseName: targetHouse.name,
+              archiveHandledCount: linkedDeers.length,
+            };
+          }
+          if (h.id === targetHouse.id) {
+            return {
+              ...h,
+              currentCount: h.currentCount + linkedDeers.length,
+            };
+          }
+          return h;
+        })
+      );
+      return;
+    }
+
+    if (linkedDeers.length > 0 && options.deerAction === 'unassign') {
+      setDeers((prev) =>
+        prev.map((d) =>
+          d.houseId === houseId
+            ? {
+                ...d,
+                houseId: 'UNASSIGNED',
+                houseName: '待分群/已出栏暂存',
+                penNo: '待分配',
+              }
+            : d
+        )
+      );
+      setSelectedDeer((prev) =>
+        prev && prev.houseId === houseId
+          ? {
+              ...prev,
+              houseId: 'UNASSIGNED',
+              houseName: '待分群/已出栏暂存',
+              penNo: '待分配',
+            }
+          : prev
+      );
+      setHouses((prev) =>
+        prev.map((h) =>
+          h.id === houseId
+            ? {
+                ...h,
+                currentCount: 0,
+                archived: true,
+                archivedAt: nowStr,
+                archiveReason: cleanReason,
+                archiveOperator: cleanOperator,
+                archiveDeerAction: 'unassign',
+                archiveTargetHouseName: '待分群/已出栏暂存',
+                archiveHandledCount: linkedDeers.length,
+              }
+            : h
+        )
+      );
+      return;
+    }
+
+    // 保留原鹿舍历史关联（只读）或空舍直接归档
+    setHouses((prev) =>
+      prev.map((h) =>
+        h.id === houseId
+          ? {
+              ...h,
+              archived: true,
+              archivedAt: nowStr,
+              archiveReason: cleanReason,
+              archiveOperator: cleanOperator,
+              archiveDeerAction: linkedDeers.length > 0 ? 'keep_readonly' : undefined,
+              archiveTargetHouseName: undefined,
+              archiveHandledCount: linkedDeers.length,
+            }
+          : h
+      )
+    );
+  };
+
+  const handleRestoreHouse = (houseId: string) => {
+    const actualCount = deers.filter((d) => d.houseId === houseId).length;
+    setHouses((prev) =>
+      prev.map((h) =>
+        h.id === houseId
+          ? {
+              ...h,
+              archived: false,
+              currentCount: actualCount,
+              archivedAt: undefined,
+              archiveReason: undefined,
+              archiveOperator: undefined,
+              archiveDeerAction: undefined,
+              archiveTargetHouseName: undefined,
+              archiveHandledCount: undefined,
+            }
+          : h
+      )
+    );
+  };
+
+  const pendingAlarms = alarms.filter(
+    (a) => a.status !== 'resolved' && a.status !== 'false_positive'
+  );
 
   const isManagementSection =
     currentTopNav === 'basic' ||
     currentTopNav === 'iot-devices' ||
+    currentTopNav === 'fence' ||
     currentTopNav === 'alarm';
 
   const handleUnifiedNavigate = (topKey: TopNavKey, subKey?: string) => {
@@ -557,7 +1013,13 @@ export default function App() {
         currentSubNav !== 'iot-ear-tags'
       ) {
         setCurrentSubNav('iot-device-manage');
-      } else if (topKey === 'alarm' && !currentSubNav.startsWith('alarm')) {
+      } else if (topKey === 'fence' && !currentSubNav.startsWith('fence')) {
+        setCurrentSubNav('fence-definition');
+      } else if (
+        topKey === 'alarm' &&
+        currentSubNav !== 'alarm-rules' &&
+        currentSubNav !== 'alarm-feedback'
+      ) {
         setCurrentSubNav('alarm-rules');
       }
     }
@@ -623,6 +1085,8 @@ export default function App() {
               onChangeDeviceManagerTab={setDeviceManagerTab}
               deers={deers}
               houses={houses}
+              breeds={breeds}
+              fences={fences}
               devices={devices}
               cameras={cameras}
               quadConfig={quadConfig}
@@ -636,15 +1100,30 @@ export default function App() {
               transfers={transfers}
               onAddDeer={handleAddDeer}
               onBatchAddDeers={handleBatchAddDeers}
+              onUpdateDeer={handleUpdateDeer}
+              onBindEarTag={handleBindEarTag}
+              onRecycleEarTag={handleRecycleEarTag}
               onAddTransfer={handleAddTransfer}
               onSelectDeer={setSelectedDeer}
+              onSaveRule={handleSaveRule}
               onUpdateRule={handleUpdateRule}
+              onDeleteRule={handleDeleteRule}
               onAddAlarm={handleAddAlarm}
               onResolveAlarm={(id, handler, action, res) =>
                 handleResolveAlarm(id, handler, action, res)
               }
+              onMarkFalsePositive={(id, handler, reason) =>
+                handleMarkFalsePositive(id, handler, reason)
+              }
               onSaveBaseStation={handleSaveBaseStation}
               onDeleteBaseStation={handleDeleteBaseStation}
+              onSaveHouse={handleSaveHouse}
+              onSaveBreed={handleSaveBreed}
+              onDeleteBreed={handleDeleteBreed}
+              onSaveFence={handleSaveFence}
+              onToggleFenceStatus={handleToggleFenceStatus}
+              onArchiveHouse={handleArchiveHouse}
+              onRestoreHouse={handleRestoreHouse}
               onSaveDevice={handleSaveDevice}
               onDeleteDevice={handleDeleteDevice}
               onSaveCamera={handleSaveCamera}
@@ -662,22 +1141,14 @@ export default function App() {
                 deers={deers}
                 alarms={alarms}
                 houses={houses}
-                pdaModifications={pdaModifications}
                 onResolveAlarm={(id, h, a, r) => handleResolveAlarm(id, h, a, r)}
                 onInitiateTransfer={(deer) => {
                   setSelectedDeer(deer);
                   handleUnifiedNavigate('basic', 'basic-transfer');
                 }}
                 onUpdateDeerFromPda={handleUpdateDeerFromPda}
-                onGoToPdaLogs={() => handleUnifiedNavigate('iot-devices', 'iot-ear-tags')}
                 onGoToDeerArchive={() => handleUnifiedNavigate('basic', 'basic-entry')}
               />
-            </div>
-          )}
-
-          {currentTopNav === 'topology' && (
-            <div className="bg-white rounded-xl shadow-xs border border-slate-200/80 p-6">
-              <SystemTopology />
             </div>
           )}
 
@@ -705,12 +1176,7 @@ export default function App() {
                   {selectedDeer.name} · 电子全生命周期档案
                 </h3>
                 <p className="text-xs font-mono text-slate-500 mt-0.5">
-                  耳标 RFID: {selectedDeer.earTagId}
-                  {selectedDeer.lastModifyCode && (
-                    <span className="ml-3 text-emerald-700 font-semibold">
-                      最近PDA修改编号: {selectedDeer.lastModifyCode}
-                    </span>
-                  )}
+                  耳标编码: {selectedDeer.earTagId}
                 </p>
               </div>
               <button
@@ -721,10 +1187,10 @@ export default function App() {
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-3 text-center font-mono tabular-nums">
+            <div className="grid grid-cols-2 gap-3 text-center font-mono tabular-nums">
               <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
                 <div className="text-xs text-slate-500 font-sans flex items-center justify-center gap-1">
-                  <Thermometer className="w-3.5 h-3.5 text-rose-500" /> 皮下实时体温
+                  <Thermometer className="w-3.5 h-3.5 text-rose-500" /> 当前体征
                 </div>
                 <div
                   className={`text-xl font-bold mt-1 ${
@@ -743,33 +1209,31 @@ export default function App() {
                   {(selectedDeer.dailySteps ?? 0).toLocaleString()}
                 </div>
               </div>
-
-              <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
-                <div className="text-xs text-slate-500 font-sans flex items-center justify-center gap-1">
-                  <Activity className="w-3.5 h-3.5 text-amber-500" /> 发情活跃评分
-                </div>
-                <div className="text-xl font-bold text-amber-600 mt-1">
-                  {selectedDeer.estrusScore} 分
-                </div>
-              </div>
             </div>
 
             <div className="bg-slate-50 p-4 rounded-xl border border-slate-100 space-y-2 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <span className="text-slate-400">品种与性别:</span> {selectedDeer.breed} ({selectedDeer.gender})
+                  <span className="text-slate-400">品种类型:</span> {selectedDeer.breed} ({selectedDeer.gender})
                 </div>
                 <div>
-                  <span className="text-slate-400">月龄 / 体重:</span> {selectedDeer.ageMonths} 个月 / {selectedDeer.weightKg} kg
-                </div>
-                <div>
-                  <span className="text-slate-400">所在圈舍 / 栏位:</span>{' '}
+                  <span className="text-slate-400">养殖所在圈舍区域:</span>{' '}
                   <strong className="text-emerald-700">
-                    {selectedDeer.houseName} ({selectedDeer.penNo})
+                    {selectedDeer.houseName}
                   </strong>
                 </div>
                 <div>
-                  <span className="text-slate-400">入库建档日期:</span> {selectedDeer.entryDate}
+                  <span className="text-slate-400">建档时间:</span>{' '}
+                  <span className="font-mono">{selectedDeer.entryDate}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400">建档人:</span> {selectedDeer.creator || '王建国'}
+                </div>
+                <div>
+                  <span className="text-slate-400">月龄:</span> {selectedDeer.ageMonths} 个月
+                </div>
+                <div>
+                  <span className="text-slate-400">体重:</span> {selectedDeer.weightKg} kg
                 </div>
               </div>
               <div className="pt-2 border-t border-slate-200/70">
@@ -809,15 +1273,6 @@ export default function App() {
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold cursor-pointer"
               >
                 前往PDA终端扫描编辑
-              </button>
-              <button
-                onClick={() => {
-                  setSelectedDeer(null);
-                  navigateToSubMenu('basic-transfer');
-                }}
-                className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 cursor-pointer"
-              >
-                发起调舍流转
               </button>
             </div>
           </div>

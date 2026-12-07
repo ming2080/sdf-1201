@@ -562,8 +562,14 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
   }, [deers]);
 
   // 3. 实时告警统计 & 近7日告警趋势
-  const pendingAlarms = useMemo(() => alarms.filter((a) => a.status !== 'resolved'), [alarms]);
-  const resolvedAlarms = useMemo(() => alarms.filter((a) => a.status === 'resolved'), [alarms]);
+  const pendingAlarms = useMemo(
+    () => alarms.filter((a) => a.status !== 'resolved' && a.status !== 'false_positive'),
+    [alarms]
+  );
+  const resolvedAlarms = useMemo(
+    () => alarms.filter((a) => a.status === 'resolved' || a.status === 'false_positive'),
+    [alarms]
+  );
 
   const weeklyTrend = useMemo(() => {
     const days: Array<{ label: string; count: number }> = [];
@@ -1379,7 +1385,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           ) : (
             <div className="flex-1 min-h-0 flex flex-col justify-center gap-[clamp(4px,0.65vh,8px)] overflow-hidden">
               {alarms.slice(0, maxVisibleAlarms).map((alm) => {
-                const isResolved = alm.status === 'resolved';
+                const isResolved = alm.status === 'resolved' || alm.status === 'false_positive';
                 return (
                   <div
                     key={alm.id}

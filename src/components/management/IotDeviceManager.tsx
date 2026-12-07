@@ -13,6 +13,11 @@ import {
 import { CAMERA_FEED_IMAGES } from '../../data/mockDeerData';
 import { computePassageStats, timeToSeconds } from '../../utils/passageStats';
 import {
+  getEntityModelCoords,
+  PickedModelCoordinate,
+} from '../dashboard/DeerFarm3DScene';
+import { ModelCoordinatePickerModal } from './ModelCoordinatePickerModal';
+import {
   Search,
   Radio,
   RefreshCw,
@@ -33,6 +38,7 @@ import {
   Download,
   Database,
   Layers,
+  MapPin,
 } from 'lucide-react';
 
 export type DeviceManagerTabKey = 'base_station' | 'passage_reader' | 'env' | 'video';
@@ -63,15 +69,6 @@ interface IotDeviceManagerProps {
   onSimulatePassageRead: (period: 'morning' | 'evening', duplicate?: boolean) => void;
   onGoToCockpit: () => void;
 }
-
-const ENV_METRIC_OPTIONS = ['温度', '湿度', '氨气(NH3)', '硫化氢(H2S)', '二氧化碳(CO2)', 'PM2.5'];
-
-const CAMERA_SCENE_OPTIONS = [
-  { label: '1号种公鹿舍实景', value: CAMERA_FEED_IMAGES.house1 },
-  { label: '2号繁育母鹿舍实景', value: CAMERA_FEED_IMAGES.house2 },
-  { label: '主走道通道识别门禁实景', value: CAMERA_FEED_IMAGES.passage },
-  { label: '后山生态放牧区实景', value: CAMERA_FEED_IMAGES.mountain },
-];
 
 export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
   activeTab,
@@ -111,81 +108,87 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
   const [activeModal, setActiveModal] = useState<DeviceManagerTabKey | null>(null);
   const [isEditing, setIsEditing] = useState(false);
 
-  // 1. 定位基站独立表单状态
+  // 1. 定位基站独立表单状态（核心业务字段：基站编码、基站名称、基站安装位置、设备状态、三维模型坐标）
   const [bsForm, setBsForm] = useState<BaseStationZone>({
     id: '',
     code: '',
     name: '',
+    installLocation: '',
+    modelX: undefined,
+    modelY: undefined,
+    modelZ: undefined,
     shortLabel: '',
     zoneType: 'house',
-    houseId: houses[0]?.id || 'H-01',
-    x: 45,
-    y: 40,
+    houseId: undefined,
+    x: 50,
+    y: 46,
     perceivedCount: 0,
-    capacity: 60,
     statusColor: 'emerald',
     lastSyncHour: '10:00',
     sampleTagIds: [],
-    model: 'E500-HOST-4G',
-    coverageRadiusM: 120,
-    powerSupply: '市电220V',
-    commMode: '4G CAT.1',
-    syncIntervalMin: 60,
     status: 'online',
   });
 
-  // 2. 通道读卡器独立表单状态
+  // 2. 通道识别器独立表单状态（与定位基站保持一致：设备编码、设备名称、安装位置、设备状态、三维模型坐标）
   const [readerForm, setReaderForm] = useState({
     id: '',
     code: '',
     name: '',
-    houseName: '鹿舍-后山主走道通道口',
-    model: 'UHF-Reader-33dBm',
-    antennaCount: '4路SMA外接天线',
-    rfPower: '33dBm',
-    distance: '>20m',
-    dedupWindowSec: 60,
-    ip: '192.168.10.88',
-    firmwareVersion: 'v5.2.0',
+    installLocation: '',
     status: 'online' as 'online' | 'offline' | 'alert',
+    modelX: undefined as number | undefined,
+    modelY: undefined as number | undefined,
+    modelZ: undefined as number | undefined,
+    mapX: 46,
+    mapY: 26,
+    baseDevice: null as DeviceInfo | null,
   });
 
-  // 3. 环境监控设备独立表单状态
+  // 3. 环境监控设备独立表单状态（设备 SN、设备名称、三维模型坐标）
   const [envForm, setEnvForm] = useState({
     id: '',
     code: '',
     name: '',
-    houseName: houses[0]?.name || '1号特级种公鹿舍',
-    slotNo: 'A1-机位-01',
-    type: '多参数气体温湿度箱',
-    model: 'ENV-ST-8PRO',
-    metrics: ['温度', '湿度', '氨气(NH3)', '硫化氢(H2S)', '二氧化碳(CO2)'] as string[],
-    sampleIntervalSec: 60,
-    nh3ThresholdPpm: 15,
-    ip: '192.168.10.25',
-    firmwareVersion: 'v2.4.1',
-    status: 'online' as 'online' | 'offline' | 'alert',
+    modelX: undefined as number | undefined,
+    modelY: undefined as number | undefined,
+    modelZ: undefined as number | undefined,
+    mapX: 45,
+    mapY: 42,
+    baseDevice: null as DeviceInfo | null,
   });
 
-  // 4. 视频摄像头独立表单状态
+  // 4. 视频摄像头独立表单状态（设备编码、设备名称、IP地址、登录名、登录密码、API接口、输入流地址、输出流地址、播放地址、安装位置、三维模型坐标）
   const [camForm, setCamForm] = useState<CameraPoint>({
     id: '',
     code: '',
     name: '',
-    zone: houses[0]?.name || '1号特级种公鹿舍',
+    zone: '',
     locationDesc: '',
+    installLocation: '',
     x: 48,
     y: 38,
+    modelX: undefined,
+    modelY: undefined,
+    modelZ: undefined,
     status: 'online',
-    streamUrl: 'rtsp://192.168.20.113/live/cam_13.h265',
+    username: 'admin',
+    password: '',
+    apiUrl: '',
+    streamUrl: '',
+    outputStreamUrl: '',
+    playUrl: '',
     snapshotImage: CAMERA_FEED_IMAGES.house1,
     fps: 30,
     resolution: '2560×1440',
     aiTag: '鹿群采食/行为AI识别',
-    ip: '192.168.20.113',
-    cameraType: '高清球机(PTZ)',
-    ptzSupported: true,
+    ip: '',
   });
+
+  // 统一三维地图选点弹窗状态
+  const [coordPickerTarget, setCoordPickerTarget] = useState<DeviceManagerTabKey | null>(null);
+  const [coordError, setCoordError] = useState<string | null>(null);
+  // 视频摄像头关联宫格显示配置弹窗状态
+  const [quadModalCamera, setQuadModalCamera] = useState<CameraPoint | null>(null);
 
   const showSavedNotice = (msg: string) => {
     setSavedBanner(msg);
@@ -256,7 +259,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
           !q ||
           bs.code.toLowerCase().includes(q) ||
           bs.name.toLowerCase().includes(q) ||
-          bs.shortLabel.toLowerCase().includes(q)
+          (bs.installLocation || bs.shortLabel || '').toLowerCase().includes(q)
       ),
     [baseStations, q]
   );
@@ -268,7 +271,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
           !q ||
           d.code.toLowerCase().includes(q) ||
           d.name.toLowerCase().includes(q) ||
-          d.houseName.toLowerCase().includes(q)
+          (d.installLocation || d.houseName || '').toLowerCase().includes(q)
       ),
     [passageReaderDevices, q]
   );
@@ -279,9 +282,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
         (d) =>
           !q ||
           d.code.toLowerCase().includes(q) ||
-          d.name.toLowerCase().includes(q) ||
-          d.houseName.toLowerCase().includes(q) ||
-          (d.slotNo || '').toLowerCase().includes(q)
+          d.name.toLowerCase().includes(q)
       ),
     [envDevices, q]
   );
@@ -291,10 +292,10 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
       cameras.filter(
         (c) =>
           !q ||
-          c.id.toLowerCase().includes(q) ||
           c.code.toLowerCase().includes(q) ||
           c.name.toLowerCase().includes(q) ||
-          c.zone.toLowerCase().includes(q)
+          c.ip.toLowerCase().includes(q) ||
+          (c.installLocation || c.locationDesc || c.zone || '').toLowerCase().includes(q)
       ),
     [cameras, q]
   );
@@ -411,27 +412,26 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
   // ==================== 打开各自独立的新增/编辑表单 ====================
   const openCreateModal = () => {
     setIsEditing(false);
+    setCoordError(null);
     if (activeTab === 'base_station') {
       const nextNum = String(baseStations.length + 1).padStart(2, '0');
       setBsForm({
-        id: `BS-M${nextNum}`,
+        id: `BS-M${nextNum}-${Date.now().toString().slice(-4)}`,
         code: `HOST-4G-BT52-${nextNum}`,
-        name: `后山补盲定位基站#${nextNum}`,
-        shortLabel: `后山点位${nextNum}`,
+        name: `定位基站#${nextNum}`,
+        installLocation: '',
+        modelX: undefined,
+        modelY: undefined,
+        modelZ: undefined,
+        shortLabel: '',
         zoneType: 'mountain',
         houseId: undefined,
-        x: 32,
-        y: 22,
-        perceivedCount: 2,
-        capacity: undefined,
+        x: 50,
+        y: 46,
+        perceivedCount: 0,
         statusColor: 'emerald',
         lastSyncHour: '10:00',
         sampleTagIds: [],
-        model: 'E500-HOST-4G',
-        coverageRadiusM: 120,
-        powerSupply: '太阳能+锂电',
-        commMode: '4G CAT.1',
-        syncIntervalMin: 60,
         status: 'online',
       });
     } else if (activeTab === 'passage_reader') {
@@ -439,33 +439,28 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
       setReaderForm({
         id: `CHANNEL-${Date.now()}`,
         code: `RFID-PASS-${nextNum}CH`,
-        name: `备用放牧通道识别读卡器#${nextNum}`,
-        houseName: '西侧后山放牧备用通道口',
-        model: 'UHF-Reader-33dBm',
-        antennaCount: '4路SMA外接天线',
-        rfPower: '33dBm',
-        distance: '>20m',
-        dedupWindowSec: 60,
-        ip: `192.168.10.${88 + passageReaderDevices.length}`,
-        firmwareVersion: 'v5.2.0',
+        name: `通道识别器#${nextNum}`,
+        installLocation: '',
         status: 'online',
+        modelX: undefined,
+        modelY: undefined,
+        modelZ: undefined,
+        mapX: 46,
+        mapY: 26,
+        baseDevice: null,
       });
     } else if (activeTab === 'env') {
       const nextNum = String(envDevices.length + 1).padStart(2, '0');
       setEnvForm({
         id: `ENV-${Date.now()}`,
         code: `ENV-BOX-${nextNum}`,
-        name: `${nextNum}号环境中央综合采集箱`,
-        houseName: houses[0]?.name || '1号特级种公鹿舍',
-        slotNo: `E1-机位-${nextNum}`,
-        type: '多参数气体温湿度箱',
-        model: 'ENV-ST-8PRO',
-        metrics: ['温度', '湿度', '氨气(NH3)', '硫化氢(H2S)', '二氧化碳(CO2)'],
-        sampleIntervalSec: 60,
-        nh3ThresholdPpm: 15,
-        ip: `192.168.10.${21 + envDevices.length}`,
-        firmwareVersion: 'v2.4.1',
-        status: 'online',
+        name: `${nextNum}号环境监控设备`,
+        modelX: undefined,
+        modelY: undefined,
+        modelZ: undefined,
+        mapX: 45,
+        mapY: 42,
+        baseDevice: null,
       });
     } else {
       const nextNum = String(cameras.length + 1).padStart(2, '0');
@@ -473,20 +468,27 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
       setCamForm({
         id: `CAM-${nextNum}`,
         code: `IPC-AI-4K-0${nextNum}`,
-        name: `新增监控点位球机#${nextNum}`,
-        zone: houses[0]?.name || '1号特级种公鹿舍',
-        locationDesc: '东侧屋梁高位 3.8m',
+        name: `视频摄像头#${nextNum}`,
+        zone: '',
+        locationDesc: '',
+        installLocation: '',
         x: 48,
         y: 36,
+        modelX: undefined,
+        modelY: undefined,
+        modelZ: undefined,
         status: 'online',
+        username: 'admin',
+        password: '',
+        apiUrl: `http://${nextIp}/ISAPI/System/deviceInfo`,
         streamUrl: `rtsp://${nextIp}/live/cam_${nextNum}.h265`,
+        outputStreamUrl: `rtmp://192.168.20.10:1935/live/cam_${nextNum}`,
+        playUrl: `https://stream.tingchun.cn/hls/cam_${nextNum}.m3u8`,
         snapshotImage: CAMERA_FEED_IMAGES.house1,
         fps: 30,
         resolution: '2560×1440',
         aiTag: '鹿群采食/活动行为AI识别',
         ip: nextIp,
-        cameraType: '高清球机(PTZ)',
-        ptzSupported: true,
       });
     }
     setActiveModal(activeTab);
@@ -494,13 +496,14 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
 
   const openEditBaseStation = (bs: BaseStationZone) => {
     setIsEditing(true);
+    setCoordError(null);
+    const coords = getEntityModelCoords(bs);
     setBsForm({
       ...bs,
-      model: bs.model || 'E500-HOST-4G',
-      coverageRadiusM: bs.coverageRadiusM ?? 120,
-      powerSupply: bs.powerSupply || (bs.zoneType === 'mountain' ? '太阳能+锂电' : '市电220V'),
-      commMode: bs.commMode || '4G CAT.1',
-      syncIntervalMin: bs.syncIntervalMin ?? 60,
+      installLocation: bs.installLocation || bs.shortLabel || '',
+      modelX: coords.x,
+      modelY: coords.y,
+      modelZ: coords.z,
       status: bs.status || 'online',
     });
     setActiveModal('base_station');
@@ -508,183 +511,392 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
 
   const openEditReader = (dev: DeviceInfo) => {
     setIsEditing(true);
+    setCoordError(null);
+    const coords = getEntityModelCoords(dev);
     setReaderForm({
       id: dev.id,
       code: dev.code,
       name: dev.name,
-      houseName: dev.houseName,
-      model: dev.model || 'UHF-Reader-33dBm',
-      antennaCount: (dev.extraData?.antennaCount as string) || dev.type || '4路SMA外接天线',
-      rfPower: (dev.extraData?.rfPower as string) || '33dBm',
-      distance: (dev.extraData?.distance as string) || '>20m',
-      dedupWindowSec: Number(dev.extraData?.dedupWindowSec) || 60,
-      ip: dev.ip || '192.168.10.88',
-      firmwareVersion: dev.firmwareVersion || 'v5.2.0',
+      installLocation: dev.installLocation || dev.houseName || '',
       status: dev.status,
+      modelX: coords.x,
+      modelY: coords.y,
+      modelZ: coords.z,
+      mapX: dev.mapX ?? 46,
+      mapY: dev.mapY ?? 26,
+      baseDevice: dev,
     });
     setActiveModal('passage_reader');
   };
 
   const openEditEnv = (dev: DeviceInfo) => {
     setIsEditing(true);
+    setCoordError(null);
+    const coords = getEntityModelCoords(dev);
     setEnvForm({
       id: dev.id,
       code: dev.code,
       name: dev.name,
-      houseName: dev.houseName,
-      slotNo: dev.slotNo || 'A1-机位-01',
-      type: dev.type || '多参数气体温湿度箱',
-      model: dev.model || 'ENV-ST-8PRO',
-      metrics: (dev.extraData?.metrics as string[]) || ['温度', '湿度', '氨气(NH3)', '硫化氢(H2S)', '二氧化碳(CO2)'],
-      sampleIntervalSec: Number(dev.extraData?.sampleIntervalSec) || 60,
-      nh3ThresholdPpm: Number(dev.extraData?.nh3ThresholdPpm) || 15,
-      ip: dev.ip || '192.168.10.21',
-      firmwareVersion: dev.firmwareVersion || 'v2.4.1',
-      status: dev.status,
+      modelX: coords.x,
+      modelY: coords.y,
+      modelZ: coords.z,
+      mapX: dev.mapX ?? 45,
+      mapY: dev.mapY ?? 42,
+      baseDevice: dev,
     });
     setActiveModal('env');
   };
 
   const openEditCamera = (cam: CameraPoint) => {
     setIsEditing(true);
+    setCoordError(null);
+    const coords = getEntityModelCoords(cam);
     setCamForm({
       ...cam,
-      cameraType: cam.cameraType || (cam.name.includes('枪机') ? '固定枪机' : '高清球机(PTZ)'),
-      ptzSupported: cam.ptzSupported ?? !cam.name.includes('枪机'),
+      installLocation: cam.installLocation || cam.locationDesc || cam.zone || '',
+      username: cam.username || 'admin',
+      password: cam.password || '',
+      apiUrl: cam.apiUrl || `http://${cam.ip}/ISAPI/System/deviceInfo`,
+      outputStreamUrl: cam.outputStreamUrl || '',
+      playUrl: cam.playUrl || '',
+      modelX: coords.x,
+      modelY: coords.y,
+      modelZ: coords.z,
     });
     setActiveModal('video');
   };
 
+  // ==================== 统一三维坐标拾取确认 ====================
+  const handleConfirmPickedCoord = (coord: PickedModelCoordinate) => {
+    if (coordPickerTarget === 'base_station') {
+      setBsForm((prev) => ({
+        ...prev,
+        modelX: coord.x,
+        modelY: coord.y,
+        modelZ: coord.z,
+        x: coord.mapX,
+        y: coord.mapY,
+      }));
+    } else if (coordPickerTarget === 'passage_reader') {
+      setReaderForm((prev) => ({
+        ...prev,
+        modelX: coord.x,
+        modelY: coord.y,
+        modelZ: coord.z,
+        mapX: coord.mapX,
+        mapY: coord.mapY,
+      }));
+    } else if (coordPickerTarget === 'env') {
+      setEnvForm((prev) => ({
+        ...prev,
+        modelX: coord.x,
+        modelY: coord.y,
+        modelZ: coord.z,
+        mapX: coord.mapX,
+        mapY: coord.mapY,
+      }));
+    } else if (coordPickerTarget === 'video') {
+      setCamForm((prev) => ({
+        ...prev,
+        modelX: coord.x,
+        modelY: coord.y,
+        modelZ: coord.z,
+        x: coord.mapX,
+        y: coord.mapY,
+      }));
+    }
+    setCoordError(null);
+    setCoordPickerTarget(null);
+  };
+
+  const activePickerInitialCoord: PickedModelCoordinate | null = (() => {
+    if (coordPickerTarget === 'base_station') {
+      return typeof bsForm.modelX === 'number' &&
+        typeof bsForm.modelY === 'number' &&
+        typeof bsForm.modelZ === 'number'
+        ? { x: bsForm.modelX, y: bsForm.modelY, z: bsForm.modelZ, mapX: bsForm.x, mapY: bsForm.y }
+        : null;
+    }
+    if (coordPickerTarget === 'passage_reader') {
+      return typeof readerForm.modelX === 'number' &&
+        typeof readerForm.modelY === 'number' &&
+        typeof readerForm.modelZ === 'number'
+        ? {
+            x: readerForm.modelX,
+            y: readerForm.modelY,
+            z: readerForm.modelZ,
+            mapX: readerForm.mapX,
+            mapY: readerForm.mapY,
+          }
+        : null;
+    }
+    if (coordPickerTarget === 'env') {
+      return typeof envForm.modelX === 'number' &&
+        typeof envForm.modelY === 'number' &&
+        typeof envForm.modelZ === 'number'
+        ? {
+            x: envForm.modelX,
+            y: envForm.modelY,
+            z: envForm.modelZ,
+            mapX: envForm.mapX,
+            mapY: envForm.mapY,
+          }
+        : null;
+    }
+    if (coordPickerTarget === 'video') {
+      return typeof camForm.modelX === 'number' &&
+        typeof camForm.modelY === 'number' &&
+        typeof camForm.modelZ === 'number'
+        ? {
+            x: camForm.modelX,
+            y: camForm.modelY,
+            z: camForm.modelZ,
+            mapX: camForm.x,
+            mapY: camForm.y,
+          }
+        : null;
+    }
+    return null;
+  })();
+
+  const activePickerLabel =
+    coordPickerTarget === 'base_station'
+      ? bsForm.name || bsForm.code
+      : coordPickerTarget === 'passage_reader'
+      ? readerForm.name || readerForm.code
+      : coordPickerTarget === 'env'
+      ? envForm.name || envForm.code
+      : coordPickerTarget === 'video'
+      ? camForm.name || camForm.code
+      : '';
+
   // ==================== 4类设备独立提交处理 ====================
   const handleSubmitBaseStation = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bsForm.code.trim() || !bsForm.name.trim()) return;
+    const trimmedCode = bsForm.code.trim();
+    const trimmedName = bsForm.name.trim();
+    const trimmedLocation = (bsForm.installLocation || '').trim();
+    if (!trimmedCode || !trimmedName || !trimmedLocation) return;
+    if (
+      typeof bsForm.modelX !== 'number' ||
+      typeof bsForm.modelY !== 'number' ||
+      typeof bsForm.modelZ !== 'number'
+    ) {
+      setCoordError('请先点击地图选择设备在三维模型上的安装坐标');
+      return;
+    }
+    const matchedHouse = houses.find((h) => h.name === trimmedLocation);
     onSaveBaseStation(
       {
         ...bsForm,
-        code: bsForm.code.trim(),
-        name: bsForm.name.trim(),
-        shortLabel: bsForm.shortLabel.trim() || bsForm.name.trim().slice(0, 6),
+        code: trimmedCode,
+        name: trimmedName,
+        installLocation: trimmedLocation,
+        shortLabel: trimmedLocation.slice(0, 8),
+        zoneType: matchedHouse ? 'house' : bsForm.zoneType || 'mountain',
+        houseId: matchedHouse ? matchedHouse.id : bsForm.houseId,
+        status: bsForm.status || 'online',
       },
       !isEditing
     );
     setActiveModal(null);
+    setCoordError(null);
     showSavedNotice(
       isEditing
-        ? `已更新定位基站「${bsForm.code}」配置并同步大屏`
-        : `已新增定位基站「${bsForm.code}」并部署至大屏地图`
+        ? `已更新定位基站「${trimmedCode}」信息并同步大屏三维坐标`
+        : `已新增定位基站「${trimmedCode}」并部署至大屏三维模型`
     );
   };
 
   const handleSubmitReader = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!readerForm.code.trim() || !readerForm.name.trim()) return;
+    const trimmedCode = readerForm.code.trim();
+    const trimmedName = readerForm.name.trim();
+    const trimmedLocation = readerForm.installLocation.trim();
+    if (!trimmedCode || !trimmedName || !trimmedLocation) return;
+    if (
+      typeof readerForm.modelX !== 'number' ||
+      typeof readerForm.modelY !== 'number' ||
+      typeof readerForm.modelZ !== 'number'
+    ) {
+      setCoordError('请先点击地图选择设备在三维模型上的安装坐标');
+      return;
+    }
+    const prev = readerForm.baseDevice;
     const payload: DeviceInfo = {
+      ...(prev || {
+        category: '其他设备' as const,
+        baseName: '南平庭春鹿业',
+        type: '通道识别读卡器',
+        model: 'UHF-Reader-33dBm',
+        signalStrength: -38,
+        firmwareVersion: 'v5.2.0',
+        lastActive: '实时去重统计中',
+      }),
       id: readerForm.id,
-      code: readerForm.code.trim(),
-      name: readerForm.name.trim(),
+      code: trimmedCode,
+      name: trimmedName,
       category: '其他设备',
-      baseName: '南平庭春鹿业',
-      houseName: readerForm.houseName.trim(),
-      type: `${readerForm.antennaCount}通道识读器`,
-      model: readerForm.model,
+      houseName: trimmedLocation,
+      installLocation: trimmedLocation,
       status: readerForm.status,
-      signalStrength: -38,
-      ip: readerForm.ip.trim(),
-      firmwareVersion: readerForm.firmwareVersion,
-      lastActive: '实时去重统计中',
-      extraData: {
-        antennaCount: readerForm.antennaCount,
-        rfPower: readerForm.rfPower,
-        distance: readerForm.distance,
-        dedupWindowSec: Number(readerForm.dedupWindowSec),
-      },
+      modelX: readerForm.modelX,
+      modelY: readerForm.modelY,
+      modelZ: readerForm.modelZ,
+      mapX: readerForm.mapX,
+      mapY: readerForm.mapY,
     };
     onSaveDevice(payload, !isEditing);
     setActiveModal(null);
+    setCoordError(null);
     showSavedNotice(
       isEditing
-        ? `已更新通道读卡器「${payload.code}」参数`
-        : `已新增通道读卡器「${payload.code}」`
+        ? `已更新通道识别器「${payload.code}」信息并同步三维坐标`
+        : `已新增通道识别器「${payload.code}」`
     );
   };
 
   const handleSubmitEnv = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!envForm.code.trim() || !envForm.name.trim()) return;
+    const trimmedCode = envForm.code.trim();
+    const trimmedName = envForm.name.trim();
+    if (!trimmedCode || !trimmedName) return;
+    if (
+      typeof envForm.modelX !== 'number' ||
+      typeof envForm.modelY !== 'number' ||
+      typeof envForm.modelZ !== 'number'
+    ) {
+      setCoordError('请先点击地图选择设备在三维模型上的安装坐标');
+      return;
+    }
+    const prev = envForm.baseDevice;
     const payload: DeviceInfo = {
+      ...(prev || {
+        category: '环境设备' as const,
+        baseName: '南平庭春鹿业',
+        houseName: houses[0]?.name || '1号特级种公鹿舍',
+        type: '多参数气体温湿度箱',
+        model: 'ENV-ST-8PRO',
+        status: 'online' as const,
+        battery: 100,
+        signalStrength: -50,
+        firmwareVersion: 'v2.4.1',
+        lastActive: '刚刚',
+      }),
       id: envForm.id,
-      code: envForm.code.trim(),
-      name: envForm.name.trim(),
+      code: trimmedCode,
+      name: trimmedName,
       category: '环境设备',
-      baseName: '南平庭春鹿业',
-      houseName: envForm.houseName,
-      slotNo: envForm.slotNo.trim(),
-      type: envForm.type,
-      model: envForm.model,
-      status: envForm.status,
-      battery: 100,
-      signalStrength: -50,
-      ip: envForm.ip.trim(),
-      firmwareVersion: envForm.firmwareVersion,
-      lastActive: '刚刚',
-      extraData: {
-        metrics: envForm.metrics,
-        sampleIntervalSec: Number(envForm.sampleIntervalSec),
-        nh3ThresholdPpm: Number(envForm.nh3ThresholdPpm),
-      },
+      modelX: envForm.modelX,
+      modelY: envForm.modelY,
+      modelZ: envForm.modelZ,
+      mapX: envForm.mapX,
+      mapY: envForm.mapY,
     };
     onSaveDevice(payload, !isEditing);
     setActiveModal(null);
+    setCoordError(null);
     showSavedNotice(
       isEditing
-        ? `已更新环境监控设备「${payload.code}」参数`
+        ? `已更新环境监控设备「${payload.code}」信息并同步三维坐标`
         : `已新增环境监控设备「${payload.code}」`
     );
   };
 
   const handleSubmitCamera = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!camForm.id.trim() || !camForm.name.trim()) return;
+    const trimmedCode = camForm.code.trim();
+    const trimmedName = camForm.name.trim();
+    const trimmedIp = camForm.ip.trim();
+    const trimmedLocation = (camForm.installLocation || '').trim();
+    if (!trimmedCode || !trimmedName || !trimmedIp || !trimmedLocation) return;
+    if (
+      typeof camForm.modelX !== 'number' ||
+      typeof camForm.modelY !== 'number' ||
+      typeof camForm.modelZ !== 'number'
+    ) {
+      setCoordError('请先点击地图选择设备在三维模型上的安装坐标');
+      return;
+    }
     onSaveCamera(
       {
         ...camForm,
-        id: camForm.id.trim(),
-        code: camForm.code.trim() || camForm.id.trim(),
-        name: camForm.name.trim(),
+        id: camForm.id.trim() || `CAM-${String(cameras.length + 1).padStart(2, '0')}`,
+        code: trimmedCode,
+        name: trimmedName,
+        ip: trimmedIp,
+        username: (camForm.username || '').trim(),
+        password: camForm.password || '',
+        apiUrl: (camForm.apiUrl || '').trim(),
+        streamUrl: camForm.streamUrl.trim(),
+        outputStreamUrl: (camForm.outputStreamUrl || '').trim(),
+        playUrl: (camForm.playUrl || '').trim(),
+        installLocation: trimmedLocation,
+        locationDesc: trimmedLocation,
+        zone: camForm.zone || trimmedLocation,
       },
       !isEditing
     );
     setActiveModal(null);
+    setCoordError(null);
     showSavedNotice(
       isEditing
-        ? `已更新视频摄像头「${camForm.id}」配置并同步大屏`
-        : `已新增视频摄像头「${camForm.id}」并挂载至大屏点位`
+        ? `已更新视频摄像头「${trimmedCode}」信息并同步大屏三维坐标`
+        : `已新增视频摄像头「${trimmedCode}」并部署至大屏三维模型`
     );
   };
 
-  const toggleEnvMetric = (metric: string) => {
-    setEnvForm((prev) => {
-      const exists = prev.metrics.includes(metric);
-      if (exists && prev.metrics.length === 1) return prev;
-      return {
-        ...prev,
-        metrics: exists ? prev.metrics.filter((m) => m !== metric) : [...prev.metrics, metric],
-      };
-    });
-  };
+  const renderModelCoordField = (
+    target: DeviceManagerTabKey,
+    modelX?: number,
+    modelY?: number,
+    modelZ?: number
+  ) => {
+    const hasCoords =
+      typeof modelX === 'number' && typeof modelY === 'number' && typeof modelZ === 'number';
+    return (
+      <div className="sm:col-span-2">
+        <div className="flex items-center justify-between mb-1.5">
+          <label className="text-slate-700 font-semibold">三维模型安装坐标 (X, Y, Z) *</label>
+          <button
+            type="button"
+            onClick={() => setCoordPickerTarget(target)}
+            className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <MapPin className="w-3.5 h-3.5 text-emerald-700" />
+            <span>{hasCoords ? '点击地图更新坐标' : '点击地图添加坐标'}</span>
+          </button>
+        </div>
 
-  const getStationColorText = (color: BaseStationZone['statusColor']) => {
-    switch (color) {
-      case 'emerald':
-        return { label: '生态绿 (正常)', cls: 'text-emerald-700' };
-      case 'cyan':
-        return { label: '湖水青 (平稳)', cls: 'text-cyan-700' };
-      case 'amber':
-        return { label: '琥珀黄 (高密/关注)', cls: 'text-amber-700' };
-      case 'rose':
-        return { label: '警戒红 (隔离/重点)', cls: 'text-rose-600' };
-    }
+        {hasCoords ? (
+          <div className="grid grid-cols-3 gap-2.5 bg-[#f6faf7] border border-[#d6e4db] rounded-xl p-3 font-mono tabular-nums">
+            <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
+              <div className="text-[10px] font-sans text-slate-400">X 坐标</div>
+              <div className="text-sm font-bold text-slate-900 mt-0.5">{modelX.toFixed(1)}</div>
+            </div>
+            <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
+              <div className="text-[10px] font-sans text-slate-400">Y 坐标 (高程)</div>
+              <div className="text-sm font-bold text-slate-900 mt-0.5">{modelY.toFixed(1)}</div>
+            </div>
+            <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
+              <div className="text-[10px] font-sans text-slate-400">Z 坐标</div>
+              <div className="text-sm font-bold text-slate-900 mt-0.5">{modelZ.toFixed(1)}</div>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setCoordPickerTarget(target)}
+            className="w-full py-4 px-4 rounded-xl border border-dashed border-emerald-300 bg-emerald-50/40 hover:bg-emerald-50 text-emerald-800 flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <MapPin className="w-4 h-4 text-emerald-600" />
+            <span className="font-medium">尚未设置三维模型坐标，点击打开三维地图选取安装点位</span>
+          </button>
+        )}
+
+        {coordError && <p className="text-[11px] text-rose-600 font-medium mt-1.5">{coordError}</p>}
+      </div>
+    );
   };
 
   return (
@@ -768,8 +980,6 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                 <span>
                   {activeTab === 'passage_reader'
                     ? '设备与时段配置'
-                    : activeTab === 'video'
-                    ? '设备与四宫格配置'
                     : '设备台账管理'}
                 </span>
               </button>
@@ -967,123 +1177,6 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
         </div>
       )}
 
-      {/* ===================== 视频摄像头专项配置：大屏四宫格视频墙 ===================== */}
-      {activeTab === 'video' && currentSubView === 'devices' && (
-        <div className="bg-white rounded-xl border border-[#d6e4db] p-5 shadow-xs space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Grid2x2 className="w-4 h-4 text-emerald-700" />
-                驾驶舱大屏「四宫格实时视频」后台配置
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                自由指定大屏四宫格显示的 4 路摄像机点位及四角停靠位置，修改后实时同步至指挥驾驶舱大屏。
-              </p>
-            </div>
-            <button
-              onClick={onGoToCockpit}
-              className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Monitor className="w-3.5 h-3.5" />
-              <span>立即前往驾驶舱预览四宫格</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div className="lg:col-span-7 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {([0, 1, 2, 3] as const).map((slotIdx) => (
-                  <div key={slotIdx} className="space-y-1">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      四宫格 · 画面 {slotIdx + 1}
-                    </label>
-                    <select
-                      value={quadConfig.cameraIds[slotIdx]}
-                      onChange={(e) => handleQuadSlotChange(slotIdx, e.target.value)}
-                      className="w-full bg-[#f6faf7] border border-[#d6e4db] text-xs text-slate-800 px-3 py-2 rounded-lg focus:border-emerald-600 focus:bg-white focus:outline-none cursor-pointer"
-                    >
-                      {cameras.map((cam) => (
-                        <option key={cam.id} value={cam.id}>
-                          {cam.id} · {cam.name} ({cam.zone})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ))}
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs font-semibold text-slate-700">大屏四角显示位置</div>
-                  <div className="text-[11px] text-slate-500">四宫格支持在大屏四个角任意一个角落停靠展示</div>
-                </div>
-                <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg">
-                  {(
-                    [
-                      { key: 'top-left', label: '左上角' },
-                      { key: 'top-right', label: '右上角' },
-                      { key: 'bottom-left', label: '左下角' },
-                      { key: 'bottom-right', label: '右下角' },
-                    ] as const
-                  ).map((c) => (
-                    <button
-                      key={c.key}
-                      onClick={() => handleCornerSelect(c.key)}
-                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        quadConfig.corner === c.key
-                          ? 'bg-emerald-700 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {c.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="lg:col-span-5 bg-slate-900 rounded-xl p-2.5 border border-slate-700">
-              <div className="flex items-center justify-between text-[11px] text-slate-300 mb-2 px-1">
-                <span className="font-semibold">四宫格实时布局预览</span>
-                <span className="font-mono text-emerald-400">
-                  停靠：
-                  {quadConfig.corner === 'top-left'
-                    ? '左上角'
-                    : quadConfig.corner === 'top-right'
-                    ? '右上角'
-                    : quadConfig.corner === 'bottom-left'
-                    ? '左下角'
-                    : '右下角'}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {quadConfig.cameraIds.map((camId, idx) => {
-                  const cam = cameras.find((c) => c.id === camId) || cameras[0];
-                  if (!cam) return null;
-                  return (
-                    <div
-                      key={`${camId}-${idx}`}
-                      className="relative aspect-video rounded-lg overflow-hidden bg-slate-950 border border-slate-700"
-                    >
-                      <img
-                        src={cam.snapshotImage}
-                        alt={cam.name}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                      <div className="absolute inset-x-0 bottom-0 px-2 py-1 bg-gradient-to-t from-black/85 to-transparent text-[10px] text-white truncate">
-                        <span className="font-mono text-cyan-300 mr-1">格{idx + 1}</span>
-                        {cam.id} · {cam.zone}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ===================== 合并视图 A：通道去重数据（归属通道读卡器） ===================== */}
       {activeTab === 'passage_reader' && currentSubView === 'data' && (
         <div className="space-y-4">
@@ -1210,23 +1303,24 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
               <table className="w-full text-left text-xs text-slate-700">
                 <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200 sticky top-0">
                   <tr>
-                    <th className="px-4 py-3">读卡时间</th>
-                    <th className="px-4 py-3">耳标编号</th>
-                    <th className="px-4 py-3">关联鹿只</th>
-                    <th className="px-4 py-3">归属时段</th>
-                    <th className="px-4 py-3">去重判定结果</th>
-                    <th className="px-4 py-3">天线端口 / 信号</th>
+                    <th className="px-4 py-3 whitespace-nowrap">读卡时间</th>
+                    <th className="px-4 py-3 whitespace-nowrap">耳标编号</th>
+                    <th className="px-4 py-3 whitespace-nowrap">关联鹿只</th>
+                    <th className="px-4 py-3 whitespace-nowrap">归属时段</th>
+                    <th className="px-4 py-3 whitespace-nowrap">去重判定结果</th>
+                    <th className="px-4 py-3 whitespace-nowrap">天线端口</th>
+                    <th className="px-4 py-3 whitespace-nowrap">信号强度</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                   {annotatedPassageLogs.slice(0, 80).map((row) => (
                     <tr key={row.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-2.5 text-slate-700">
+                      <td className="px-4 py-2.5 text-slate-700 whitespace-nowrap">
                         {row.date} {row.readTime}
                       </td>
-                      <td className="px-4 py-2.5 font-bold text-blue-700">{row.earTagId}</td>
-                      <td className="px-4 py-2.5 font-sans text-slate-900">{row.deerName}</td>
-                      <td className="px-4 py-2.5 font-sans">
+                      <td className="px-4 py-2.5 font-bold text-blue-700 whitespace-nowrap">{row.earTagId}</td>
+                      <td className="px-4 py-2.5 font-sans text-slate-900 whitespace-nowrap">{row.deerName}</td>
+                      <td className="px-4 py-2.5 font-sans whitespace-nowrap">
                         {row.period === 'morning' ? (
                           <span className="text-cyan-700 font-medium">上午外出时段</span>
                         ) : row.period === 'evening' ? (
@@ -1235,7 +1329,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                           <span className="text-slate-400">非统计时段</span>
                         )}
                       </td>
-                      <td className="px-4 py-2.5 font-sans">
+                      <td className="px-4 py-2.5 font-sans whitespace-nowrap">
                         {row.period === 'outside' ? (
                           <span className="text-slate-400">不计入外出/回栏</span>
                         ) : row.isDuplicate ? (
@@ -1244,9 +1338,8 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                           <span className="text-emerald-700 font-semibold">首次有效读卡 · 已计入</span>
                         )}
                       </td>
-                      <td className="px-4 py-2.5 text-slate-500">
-                        ANT-{row.antennaPort} · {row.rssi} dBm
-                      </td>
+                      <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap">ANT-{row.antennaPort}</td>
+                      <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap">{row.rssi} dBm</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1498,57 +1591,48 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
           </button>
         </div>
 
-        {/* 1. 定位基站台账 */}
+        {/* 1. 定位基站台账（每列仅展示单一业务信息） */}
         {activeTab === 'base_station' && (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-3">基站编号</th>
-                  <th className="px-4 py-3">基站名称与简称</th>
-                  <th className="px-4 py-3">部署区域类型</th>
-                  <th className="px-4 py-3">感知半径 / 供电通信</th>
-                  <th className="px-4 py-3">地图坐标 (X, Y)</th>
-                  <th className="px-4 py-3 text-right">整点感知头数</th>
-                  <th className="px-4 py-3">大屏色标状态</th>
-                  <th className="px-4 py-3 text-right">操作</th>
+                  <th className="px-4 py-3 whitespace-nowrap">基站编码</th>
+                  <th className="px-4 py-3 whitespace-nowrap">基站名称</th>
+                  <th className="px-4 py-3 whitespace-nowrap">基站安装位置</th>
+                  <th className="px-4 py-3 whitespace-nowrap">三维模型坐标 (X, Y, Z)</th>
+                  <th className="px-4 py-3 whitespace-nowrap">设备状态</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono">
                 {filteredBaseStations.map((bs) => {
-                  const colorInfo = getStationColorText(bs.statusColor);
+                  const coords = getEntityModelCoords(bs);
+                  const status = bs.status || 'online';
                   return (
                     <tr key={bs.id} className="hover:bg-slate-50 transition-colors">
                       <td className="px-4 py-3 font-bold text-blue-700 whitespace-nowrap">{bs.code}</td>
-                      <td className="px-4 py-3 font-sans">
-                        <div className="text-slate-900 font-medium">{bs.name}</div>
-                        <div className="text-[11px] text-slate-500">
-                          简称：{bs.shortLabel} · 型号 {bs.model || 'E500-HOST-4G'}
-                        </div>
+                      <td className="px-4 py-3 font-sans text-slate-900 font-medium whitespace-nowrap">
+                        {bs.name}
                       </td>
-                      <td className="px-4 py-3 font-sans text-slate-700">
-                        {bs.zoneType === 'house' ? '鹿舍内部定位基站' : '后山外围环山基站'}
+                      <td className="px-4 py-3 font-sans text-slate-700 whitespace-nowrap">
+                        {bs.installLocation || bs.shortLabel || '-'}
                       </td>
-                      <td className="px-4 py-3 font-sans">
-                        <div className="text-slate-700 tabular-nums">
-                          半径 {bs.coverageRadiusM ?? 120}m · 每 {bs.syncIntervalMin ?? 60} 分钟整点
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {bs.powerSupply || (bs.zoneType === 'mountain' ? '太阳能+锂电' : '市电220V')} /{' '}
-                          {bs.commMode || '4G CAT.1'}
-                        </div>
+                      <td className="px-4 py-3 text-slate-600 tabular-nums whitespace-nowrap">
+                        X: {coords.x.toFixed(1)}, Y: {coords.y.toFixed(1)}, Z: {coords.z.toFixed(1)}
                       </td>
-                      <td className="px-4 py-3 text-slate-600 tabular-nums">
-                        ({bs.x}%, {bs.y}%)
-                      </td>
-                      <td className="px-4 py-3 text-right font-bold text-slate-900 tabular-nums">
-                        {bs.perceivedCount}
-                        <span className="font-sans font-normal text-slate-400 ml-1">
-                          头{bs.capacity ? ` / ${bs.capacity}` : ''}
+                      <td className="px-4 py-3 font-sans whitespace-nowrap">
+                        <span
+                          className={
+                            status === 'online'
+                              ? 'text-emerald-700 font-medium'
+                              : status === 'alert'
+                              ? 'text-amber-700 font-medium'
+                              : 'text-rose-600 font-medium'
+                          }
+                        >
+                          {status === 'online' ? '正常在线' : status === 'alert' ? '告警关注' : '离线'}
                         </span>
-                      </td>
-                      <td className="px-4 py-3 font-sans">
-                        <span className={`font-medium ${colorInfo.cls}`}>{colorInfo.label}</span>
                       </td>
                       <td className="px-4 py-3 text-right font-sans whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
@@ -1579,126 +1663,36 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
           </div>
         )}
 
-        {/* 2. 通道读卡器台账 */}
+        {/* 2. 通道识别器台账（与定位基站保持一致：设备编码、设备名称、安装位置、三维模型坐标、设备状态） */}
         {activeTab === 'passage_reader' && (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-3">读卡器编号</th>
-                  <th className="px-4 py-3">设备名称与部署走道</th>
-                  <th className="px-4 py-3">硬件型号</th>
-                  <th className="px-4 py-3">天线通道 / 射频功率</th>
-                  <th className="px-4 py-3">识读距离 / 去重窗口</th>
-                  <th className="px-4 py-3">网络 IP</th>
-                  <th className="px-4 py-3">运行状态</th>
-                  <th className="px-4 py-3 text-right">操作</th>
+                  <th className="px-4 py-3 whitespace-nowrap">设备编码</th>
+                  <th className="px-4 py-3 whitespace-nowrap">设备名称</th>
+                  <th className="px-4 py-3 whitespace-nowrap">安装位置</th>
+                  <th className="px-4 py-3 whitespace-nowrap">三维模型坐标 (X, Y, Z)</th>
+                  <th className="px-4 py-3 whitespace-nowrap">设备状态</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono">
-                {filteredReaders.map((dev) => (
-                  <tr key={dev.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-4 py-3 font-bold text-blue-700 whitespace-nowrap">{dev.code}</td>
-                    <td className="px-4 py-3 font-sans">
-                      <div className="text-slate-900 font-medium">{dev.name}</div>
-                      <div className="text-[11px] text-slate-500">部署位置：{dev.houseName}</div>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">{dev.model}</td>
-                    <td className="px-4 py-3 font-sans text-slate-700">
-                      {(dev.extraData?.antennaCount as string) || '4路SMA外接天线'} ·{' '}
-                      <span className="font-mono text-emerald-700">
-                        {(dev.extraData?.rfPower as string) || '33dBm'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 font-sans text-slate-600 tabular-nums">
-                      {(dev.extraData?.distance as string) || '>20m'} / 去重{' '}
-                      {Number(dev.extraData?.dedupWindowSec) || 60}s
-                    </td>
-                    <td className="px-4 py-3 text-slate-500">{dev.ip || '-'}</td>
-                    <td className="px-4 py-3 font-sans">
-                      <span
-                        className={
-                          dev.status === 'online'
-                            ? 'text-emerald-700 font-medium'
-                            : dev.status === 'alert'
-                            ? 'text-amber-700 font-medium'
-                            : 'text-rose-600 font-medium'
-                        }
-                      >
-                        {dev.status === 'online' ? '正常在线' : dev.status === 'alert' ? '告警关注' : '离线'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right font-sans whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          onClick={() => openEditReader(dev)}
-                          className="px-2.5 py-1 rounded-md text-[11px] text-slate-700 hover:text-emerald-800 hover:bg-emerald-50 border border-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          编辑
-                        </button>
-                        <button
-                          onClick={() => {
-                            onDeleteDevice(dev.id);
-                            showSavedNotice(`已移除通道读卡器「${dev.code}」`);
-                          }}
-                          className="px-2 py-1 rounded-md text-[11px] text-rose-600 hover:bg-rose-50 border border-rose-200 inline-flex items-center cursor-pointer"
-                          title="删除该读卡器"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* 3. 环境监控设备台账 */}
-        {activeTab === 'env' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-700">
-              <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200">
-                <tr>
-                  <th className="px-4 py-3">设备编号</th>
-                  <th className="px-4 py-3">传感器名称与型号</th>
-                  <th className="px-4 py-3">所属圈舍 / 机位号</th>
-                  <th className="px-4 py-3">监测因子</th>
-                  <th className="px-4 py-3">采样周期 / 氨气阈值</th>
-                  <th className="px-4 py-3">网络 IP</th>
-                  <th className="px-4 py-3">通信状态</th>
-                  <th className="px-4 py-3 text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {filteredEnvDevices.map((dev) => {
-                  const metrics =
-                    (dev.extraData?.metrics as string[]) || ['温度', '湿度', '氨气(NH3)', '硫化氢(H2S)', 'CO2'];
-                  const intervalSec = Number(dev.extraData?.sampleIntervalSec) || 60;
-                  const nh3Threshold = Number(dev.extraData?.nh3ThresholdPpm) || 15;
+                {filteredReaders.map((dev) => {
+                  const coords = getEntityModelCoords(dev);
                   return (
                     <tr key={dev.id} className="hover:bg-slate-50 transition-colors">
                       <td className="px-4 py-3 font-bold text-blue-700 whitespace-nowrap">{dev.code}</td>
-                      <td className="px-4 py-3 font-sans">
-                        <div className="text-slate-900 font-medium">{dev.name}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {dev.type} · <span className="font-mono">{dev.model}</span>
-                        </div>
+                      <td className="px-4 py-3 font-sans text-slate-900 font-medium whitespace-nowrap">
+                        {dev.name}
                       </td>
-                      <td className="px-4 py-3 font-sans">
-                        <div className="text-slate-900 font-medium">{dev.houseName}</div>
-                        <div className="text-[11px] text-amber-700 font-mono">{dev.slotNo || '-'}</div>
+                      <td className="px-4 py-3 font-sans text-slate-700 whitespace-nowrap">
+                        {dev.installLocation || dev.houseName || '-'}
                       </td>
-                      <td className="px-4 py-3 font-sans text-slate-600 max-w-xs">
-                        {metrics.join(' · ')}
+                      <td className="px-4 py-3 text-slate-600 tabular-nums whitespace-nowrap">
+                        X: {coords.x.toFixed(1)}, Y: {coords.y.toFixed(1)}, Z: {coords.z.toFixed(1)}
                       </td>
-                      <td className="px-4 py-3 font-sans text-slate-600 tabular-nums">
-                        每 {intervalSec}s / NH3 &gt; {nh3Threshold}ppm
-                      </td>
-                      <td className="px-4 py-3 text-slate-500">{dev.ip || '-'}</td>
-                      <td className="px-4 py-3 font-sans">
+                      <td className="px-4 py-3 font-sans whitespace-nowrap">
                         <span
                           className={
                             dev.status === 'online'
@@ -1708,8 +1702,61 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                               : 'text-rose-600 font-medium'
                           }
                         >
-                          {dev.status === 'online' ? '正常在线' : dev.status === 'alert' ? '浓度告警' : '离线'}
+                          {dev.status === 'online' ? '正常在线' : dev.status === 'alert' ? '告警关注' : '离线'}
                         </span>
+                      </td>
+                      <td className="px-4 py-3 text-right font-sans whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            onClick={() => openEditReader(dev)}
+                            className="px-2.5 py-1 rounded-md text-[11px] text-slate-700 hover:text-emerald-800 hover:bg-emerald-50 border border-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            编辑
+                          </button>
+                          <button
+                            onClick={() => {
+                              onDeleteDevice(dev.id);
+                              showSavedNotice(`已移除通道识别器「${dev.code}」`);
+                            }}
+                            className="px-2 py-1 rounded-md text-[11px] text-rose-600 hover:bg-rose-50 border border-rose-200 inline-flex items-center cursor-pointer"
+                            title="删除该通道识别器"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 3. 环境监控设备台账（设备 SN、设备名称、三维模型坐标） */}
+        {activeTab === 'env' && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-slate-700">
+              <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3 whitespace-nowrap">设备 SN</th>
+                  <th className="px-4 py-3 whitespace-nowrap">设备名称</th>
+                  <th className="px-4 py-3 whitespace-nowrap">三维模型坐标 (X, Y, Z)</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-mono">
+                {filteredEnvDevices.map((dev) => {
+                  const coords = getEntityModelCoords(dev);
+                  return (
+                    <tr key={dev.id} className="hover:bg-slate-50 transition-colors">
+                      <td className="px-4 py-3 font-bold text-blue-700 whitespace-nowrap">{dev.code}</td>
+                      <td className="px-4 py-3 font-sans text-slate-900 font-medium whitespace-nowrap">
+                        {dev.name}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 tabular-nums whitespace-nowrap">
+                        X: {coords.x.toFixed(1)}, Y: {coords.y.toFixed(1)}, Z: {coords.z.toFixed(1)}
                       </td>
                       <td className="px-4 py-3 text-right font-sans whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
@@ -1740,76 +1787,54 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
           </div>
         )}
 
-        {/* 4. 视频摄像头台账 */}
+        {/* 4. 视频摄像头台账（仅展示：设备编码、设备名称、IP地址、API接口地址、安装位置、操作） */}
         {activeTab === 'video' && (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 text-[11px] text-slate-600 font-semibold border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-3">点位 ID</th>
-                  <th className="px-4 py-3">安装区域与点位描述</th>
-                  <th className="px-4 py-3">镜头规格 / AI算法</th>
-                  <th className="px-4 py-3">IP 与流地址</th>
-                  <th className="px-4 py-3">大屏四宫格归属</th>
-                  <th className="px-4 py-3 text-right">指派四宫格</th>
-                  <th className="px-4 py-3 text-right">操作</th>
+                  <th className="px-4 py-3 whitespace-nowrap">设备编码</th>
+                  <th className="px-4 py-3 whitespace-nowrap">设备名称</th>
+                  <th className="px-4 py-3 whitespace-nowrap">IP 地址</th>
+                  <th className="px-4 py-3 whitespace-nowrap">API 接口地址</th>
+                  <th className="px-4 py-3 whitespace-nowrap">安装位置</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono">
                 {filteredCameras.map((cam) => {
-                  const slotIdx = quadConfig.cameraIds.indexOf(cam.id);
+                  const boundSlotIdx = quadConfig.cameraIds.indexOf(cam.id);
                   return (
                     <tr key={cam.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="px-4 py-3 font-bold text-indigo-700 whitespace-nowrap">
-                        <div>{cam.id}</div>
-                        <div className="text-[10px] font-normal text-slate-400">{cam.code}</div>
+                      <td className="px-4 py-3 font-bold text-indigo-700 whitespace-nowrap">{cam.code}</td>
+                      <td className="px-4 py-3 font-sans text-slate-900 font-medium whitespace-nowrap">
+                        {cam.name}
                       </td>
-                      <td className="px-4 py-3 font-sans">
-                        <div className="text-slate-900 font-medium">{cam.name}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {cam.zone} · {cam.locationDesc}
-                        </div>
+                      <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{cam.ip}</td>
+                      <td className="px-4 py-3 text-slate-500 max-w-[260px] truncate" title={cam.apiUrl || ''}>
+                        {cam.apiUrl || '-'}
                       </td>
-                      <td className="px-4 py-3 font-sans">
-                        <div className="text-slate-700">
-                          {cam.cameraType || (cam.name.includes('枪机') ? '固定枪机' : '高清球机(PTZ)')} ·{' '}
-                          <span className="font-mono text-[11px]">{cam.resolution}@{cam.fps}fps</span>
-                        </div>
-                        <div className="text-[11px] text-emerald-700">{cam.aiTag}</div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="text-slate-700">{cam.ip}</div>
-                        <div className="text-[10px] text-slate-400 max-w-[180px] truncate" title={cam.streamUrl}>
-                          {cam.streamUrl}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 font-sans whitespace-nowrap">
-                        {slotIdx !== -1 ? (
-                          <span className="text-emerald-700 font-semibold">已绑定 · 画面 {slotIdx + 1}</span>
-                        ) : (
-                          <span className="text-slate-400">未加入四宫格</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right font-sans whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          {([0, 1, 2, 3] as const).map((idx) => (
-                            <button
-                              key={idx}
-                              onClick={() => handleQuadSlotChange(idx, cam.id)}
-                              className={`px-2 py-1 rounded text-[11px] border transition-colors cursor-pointer ${
-                                quadConfig.cameraIds[idx] === cam.id
-                                  ? 'bg-emerald-700 text-white border-emerald-700 font-semibold'
-                                  : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-500 hover:text-emerald-700'
-                              }`}
-                            >
-                              格{idx + 1}
-                            </button>
-                          ))}
-                        </div>
+                      <td className="px-4 py-3 font-sans text-slate-700 whitespace-nowrap">
+                        {cam.installLocation || cam.locationDesc || cam.zone || '-'}
                       </td>
                       <td className="px-4 py-3 text-right font-sans whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           <button
+                            type="button"
+                            onClick={() => setQuadModalCamera(cam)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] border inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              boundSlotIdx !== -1
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200 font-semibold hover:bg-emerald-100'
+                                : 'text-slate-700 hover:text-emerald-800 hover:bg-emerald-50 border-slate-200'
+                            }`}
+                          >
+                            <Grid2x2 className="w-3 h-3" />
+                            <span>
+                              {boundSlotIdx !== -1 ? `宫格·画面${boundSlotIdx + 1}` : '关联宫格'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => openEditCamera(cam)}
                             className="px-2.5 py-1 rounded-md text-[11px] text-slate-700 hover:text-emerald-800 hover:bg-emerald-50 border border-slate-200 inline-flex items-center gap-1 cursor-pointer"
                           >
@@ -1817,9 +1842,10 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                             编辑
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               onDeleteCamera(cam.id);
-                              showSavedNotice(`已移除视频摄像头「${cam.id}」`);
+                              showSavedNotice(`已移除视频摄像头「${cam.code}」`);
                             }}
                             className="px-2 py-1 rounded-md text-[11px] text-rose-600 hover:bg-rose-50 border border-rose-200 inline-flex items-center cursor-pointer"
                             title="删除该摄像头"
@@ -1845,7 +1871,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
           onClick={() => setActiveModal(null)}
         >
           <div
-            className="bg-white rounded-2xl border border-[#d6e4db] shadow-2xl w-full max-w-2xl overflow-hidden"
+            className="bg-white rounded-2xl border border-[#d6e4db] shadow-2xl w-full max-w-xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -1854,10 +1880,11 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                   {isEditing ? '编辑定位基站信息' : '新增定位基站设备'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  配置鹿舍或后山外围定位基站的感知半径、供电回传模式、整点同步周期与大屏地图落点
+                  维护基站编码、名称、安装位置、设备状态及三维模型坐标，坐标可通过点击地图自动采集更新
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setActiveModal(null)}
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer"
               >
@@ -1868,7 +1895,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
             <form onSubmit={handleSubmitBaseStation} className="p-5 space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">基站编号 *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">基站编码 *</label>
                   <input
                     type="text"
                     required
@@ -1890,174 +1917,50 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">地图色块简称 *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">基站安装位置 *</label>
                   <input
                     type="text"
                     required
-                    value={bsForm.shortLabel}
-                    onChange={(e) => setBsForm({ ...bsForm, shortLabel: e.target.value })}
-                    placeholder="如 后山南坡"
+                    list="bs-install-location-options"
+                    value={bsForm.installLocation || ''}
+                    onChange={(e) => setBsForm({ ...bsForm, installLocation: e.target.value })}
+                    placeholder="如 1号特级种公鹿舍 或 后山西坡林缘"
                     className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
                   />
+                  <datalist id="bs-install-location-options">
+                    {houses
+                      .filter((h) => !h.archived)
+                      .map((h) => (
+                        <option key={h.id} value={h.name} />
+                      ))}
+                    <option value="后山西坡林缘" />
+                    <option value="后山西北茶山" />
+                    <option value="后山北脊主峰" />
+                    <option value="后山东北竹林" />
+                    <option value="后山东麓饮水潭" />
+                    <option value="后山南缘围网界桩" />
+                  </datalist>
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">部署区域类型</label>
+                  <label className="block text-slate-700 font-semibold mb-1">设备状态 *</label>
                   <select
-                    value={bsForm.zoneType}
-                    onChange={(e) => {
-                      const nextType = e.target.value as 'house' | 'mountain';
+                    value={bsForm.status || 'online'}
+                    onChange={(e) =>
                       setBsForm({
                         ...bsForm,
-                        zoneType: nextType,
-                        houseId: nextType === 'house' ? houses[0]?.id : undefined,
-                        capacity: nextType === 'house' ? 60 : undefined,
-                        powerSupply: nextType === 'mountain' ? '太阳能+锂电' : '市电220V',
-                      });
-                    }}
+                        status: e.target.value as 'online' | 'offline' | 'alert',
+                      })
+                    }
                     className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
                   >
-                    <option value="house">鹿舍内部定位基站</option>
-                    <option value="mountain">后山外围环山基站</option>
+                    <option value="online">正常在线</option>
+                    <option value="alert">告警关注</option>
+                    <option value="offline">离线</option>
                   </select>
                 </div>
 
-                {bsForm.zoneType === 'house' && (
-                  <>
-                    <div>
-                      <label className="block text-slate-700 font-semibold mb-1">关联绑定鹿舍</label>
-                      <select
-                        value={bsForm.houseId || ''}
-                        onChange={(e) => setBsForm({ ...bsForm, houseId: e.target.value })}
-                        className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                      >
-                        {houses.map((h) => (
-                          <option key={h.id} value={h.id}>
-                            {h.name} (核定 {h.capacity} 头)
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-slate-700 font-semibold mb-1">鹿舍额定容量 (头)</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={bsForm.capacity ?? 60}
-                        onChange={(e) => setBsForm({ ...bsForm, capacity: Number(e.target.value) })}
-                        className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                      />
-                    </div>
-                  </>
-                )}
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">感知半径 (m) / 整点周期</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="number"
-                      min={10}
-                      max={500}
-                      value={bsForm.coverageRadiusM ?? 120}
-                      onChange={(e) => setBsForm({ ...bsForm, coverageRadiusM: Number(e.target.value) })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                    <select
-                      value={bsForm.syncIntervalMin ?? 60}
-                      onChange={(e) => setBsForm({ ...bsForm, syncIntervalMin: Number(e.target.value) })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value={60}>每 60 分钟整点</option>
-                      <option value={30}>每 30 分钟</option>
-                      <option value={15}>每 15 分钟</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">供电方式 / 通信模式</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={bsForm.powerSupply || '市电220V'}
-                      onChange={(e) =>
-                        setBsForm({
-                          ...bsForm,
-                          powerSupply: e.target.value as BaseStationZone['powerSupply'],
-                        })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="市电220V">市电220V</option>
-                      <option value="太阳能+锂电">太阳能+锂电</option>
-                      <option value="PoE供电">PoE供电</option>
-                    </select>
-                    <select
-                      value={bsForm.commMode || '4G CAT.1'}
-                      onChange={(e) =>
-                        setBsForm({
-                          ...bsForm,
-                          commMode: e.target.value as BaseStationZone['commMode'],
-                        })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="4G CAT.1">4G CAT.1</option>
-                      <option value="LoRaWAN">LoRaWAN</option>
-                      <option value="以太网">以太网</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">大屏地图点位坐标 X% / Y%</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="number"
-                      min={5}
-                      max={95}
-                      value={bsForm.x}
-                      onChange={(e) => setBsForm({ ...bsForm, x: Number(e.target.value) })}
-                      placeholder="X (5-95)"
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                    <input
-                      type="number"
-                      min={5}
-                      max={95}
-                      value={bsForm.y}
-                      onChange={(e) => setBsForm({ ...bsForm, y: Number(e.target.value) })}
-                      placeholder="Y (5-95)"
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">当前感知鹿只数 / 色标状态</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="number"
-                      min={0}
-                      value={bsForm.perceivedCount}
-                      onChange={(e) => setBsForm({ ...bsForm, perceivedCount: Number(e.target.value) })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                    <select
-                      value={bsForm.statusColor}
-                      onChange={(e) =>
-                        setBsForm({
-                          ...bsForm,
-                          statusColor: e.target.value as BaseStationZone['statusColor'],
-                        })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="emerald">生态绿 (正常)</option>
-                      <option value="cyan">湖水青 (平稳)</option>
-                      <option value="amber">琥珀黄 (高密)</option>
-                      <option value="rose">警戒红 (隔离)</option>
-                    </select>
-                  </div>
-                </div>
+                {/* 三维模型坐标：通过点击地图添加/更新自动返回 */}
+                {renderModelCoordField('base_station', bsForm.modelX, bsForm.modelY, bsForm.modelZ)}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
@@ -2072,7 +1975,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                   type="submit"
                   className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
                 >
-                  {isEditing ? '保存基站配置' : '确认新增基站'}
+                  {isEditing ? '保存基站信息' : '确认新增基站'}
                 </button>
               </div>
             </form>
@@ -2080,26 +1983,27 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
         </div>
       )}
 
-      {/* ===================== 独立表单 2：通道读卡器表单弹窗 ===================== */}
+      {/* ===================== 独立表单 2：通道识别器表单弹窗（与定位基站一致） ===================== */}
       {activeModal === 'passage_reader' && (
         <div
           className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-50 p-4"
           onClick={() => setActiveModal(null)}
         >
           <div
-            className="bg-white rounded-2xl border border-[#d6e4db] shadow-2xl w-full max-w-2xl overflow-hidden"
+            className="bg-white rounded-2xl border border-[#d6e4db] shadow-2xl w-full max-w-xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  {isEditing ? '编辑通道读卡器信息' : '新增通道读卡器设备'}
+                  {isEditing ? '编辑通道识别器信息' : '新增通道识别器设备'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  配置走道 UHF 通道读卡器的天线通道、射频功率、有效读距及重复刷卡防抖窗口
+                  维护设备编码、名称、安装位置、设备状态及三维模型坐标，坐标可通过点击地图自动采集更新
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setActiveModal(null)}
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer"
               >
@@ -2110,7 +2014,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
             <form onSubmit={handleSubmitReader} className="p-5 space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">读卡器编号 *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">设备编码 *</label>
                   <input
                     type="text"
                     required
@@ -2131,100 +2035,41 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                     className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-slate-700 font-semibold mb-1">部署通道走道位置 *</label>
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">安装位置 *</label>
                   <input
                     type="text"
                     required
-                    value={readerForm.houseName}
-                    onChange={(e) => setReaderForm({ ...readerForm, houseName: e.target.value })}
+                    value={readerForm.installLocation}
+                    onChange={(e) => setReaderForm({ ...readerForm, installLocation: e.target.value })}
                     placeholder="如 鹿舍-后山主走道通道口"
                     className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">硬件型号</label>
+                  <label className="block text-slate-700 font-semibold mb-1">设备状态 *</label>
                   <select
-                    value={readerForm.model}
-                    onChange={(e) => setReaderForm({ ...readerForm, model: e.target.value })}
+                    value={readerForm.status}
+                    onChange={(e) =>
+                      setReaderForm({
+                        ...readerForm,
+                        status: e.target.value as 'online' | 'offline' | 'alert',
+                      })
+                    }
                     className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
                   >
-                    <option value="UHF-Reader-33dBm">UHF-Reader-33dBm (高灵敏四通道)</option>
-                    <option value="UHF-Reader-8CH-PRO">UHF-Reader-8CH-PRO (宽走道八通道)</option>
-                    <option value="UHF-GATE-200">UHF-GATE-200 (门禁一体龙门架)</option>
+                    <option value="online">正常在线</option>
+                    <option value="alert">告警关注</option>
+                    <option value="offline">离线</option>
                   </select>
                 </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">天线通道数 / 射频功率</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={readerForm.antennaCount}
-                      onChange={(e) => setReaderForm({ ...readerForm, antennaCount: e.target.value })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="2路SMA外接天线">2路SMA</option>
-                      <option value="4路SMA外接天线">4路SMA</option>
-                      <option value="8路SMA外接天线">8路SMA</option>
-                    </select>
-                    <select
-                      value={readerForm.rfPower}
-                      onChange={(e) => setReaderForm({ ...readerForm, rfPower: e.target.value })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="30dBm">30 dBm</option>
-                      <option value="33dBm">33 dBm</option>
-                      <option value="27dBm">27 dBm</option>
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">有效识读距离 / 去重窗口(秒)</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={readerForm.distance}
-                      onChange={(e) => setReaderForm({ ...readerForm, distance: e.target.value })}
-                      placeholder=">20m"
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                    <input
-                      type="number"
-                      min={5}
-                      max={600}
-                      value={readerForm.dedupWindowSec}
-                      onChange={(e) =>
-                        setReaderForm({ ...readerForm, dedupWindowSec: Number(e.target.value) })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">网关 IP / 运行状态</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={readerForm.ip}
-                      onChange={(e) => setReaderForm({ ...readerForm, ip: e.target.value })}
-                      placeholder="192.168.10.88"
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                    <select
-                      value={readerForm.status}
-                      onChange={(e) =>
-                        setReaderForm({
-                          ...readerForm,
-                          status: e.target.value as 'online' | 'offline' | 'alert',
-                        })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="online">正常在线</option>
-                      <option value="alert">告警关注</option>
-                      <option value="offline">离线</option>
-                    </select>
-                  </div>
-                </div>
+
+                {renderModelCoordField(
+                  'passage_reader',
+                  readerForm.modelX,
+                  readerForm.modelY,
+                  readerForm.modelZ
+                )}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
@@ -2239,7 +2084,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                   type="submit"
                   className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
                 >
-                  {isEditing ? '保存读卡器配置' : '确认新增读卡器'}
+                  {isEditing ? '保存通道识别器' : '确认新增通道识别器'}
                 </button>
               </div>
             </form>
@@ -2254,7 +2099,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
           onClick={() => setActiveModal(null)}
         >
           <div
-            className="bg-white rounded-2xl border border-[#d6e4db] shadow-2xl w-full max-w-2xl overflow-hidden"
+            className="bg-white rounded-2xl border border-[#d6e4db] shadow-2xl w-full max-w-xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -2263,10 +2108,11 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                   {isEditing ? '编辑环境监控设备信息' : '新增环境监控设备'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  配置鹿舍环境采集箱的所属圈舍机位、监测气体因子、采集上报周期及氨气超标警戒线
+                  维护设备 SN、设备名称及三维模型安装坐标，坐标可通过点击地图自动采集更新
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setActiveModal(null)}
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer"
               >
@@ -2277,7 +2123,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
             <form onSubmit={handleSubmitEnv} className="p-5 space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">设备编号 *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">设备 SN *</label>
                   <input
                     type="text"
                     required
@@ -2288,7 +2134,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">传感器名称 *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">设备名称 *</label>
                   <input
                     type="text"
                     required
@@ -2298,129 +2144,8 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                     className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">所属圈舍</label>
-                  <select
-                    value={envForm.houseName}
-                    onChange={(e) => setEnvForm({ ...envForm, houseName: e.target.value })}
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  >
-                    {houses.map((h) => (
-                      <option key={h.id} value={h.name}>
-                        {h.name}
-                      </option>
-                    ))}
-                    <option value="饲料车间与储备库">饲料车间与储备库</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">安装机位号</label>
-                  <input
-                    type="text"
-                    value={envForm.slotNo}
-                    onChange={(e) => setEnvForm({ ...envForm, slotNo: e.target.value })}
-                    placeholder="如 A1-机位-01"
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">设备类型 / 型号</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={envForm.type}
-                      onChange={(e) => setEnvForm({ ...envForm, type: e.target.value })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="多参数气体温湿度箱">多参数综合采集箱</option>
-                      <option value="氨气专用变送器">氨气专用变送器</option>
-                      <option value="室外气象微站">室外气象微站</option>
-                    </select>
-                    <input
-                      type="text"
-                      value={envForm.model}
-                      onChange={(e) => setEnvForm({ ...envForm, model: e.target.value })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">采样间隔(秒) / 氨气告警上限(ppm)</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={envForm.sampleIntervalSec}
-                      onChange={(e) =>
-                        setEnvForm({ ...envForm, sampleIntervalSec: Number(e.target.value) })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value={30}>每 30 秒</option>
-                      <option value={60}>每 60 秒</option>
-                      <option value={300}>每 5 分钟</option>
-                    </select>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min={5}
-                      max={50}
-                      value={envForm.nh3ThresholdPpm}
-                      onChange={(e) =>
-                        setEnvForm({ ...envForm, nh3ThresholdPpm: Number(e.target.value) })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-                </div>
 
-                <div className="sm:col-span-2">
-                  <label className="block text-slate-700 font-semibold mb-1.5">监测环境因子勾选</label>
-                  <div className="flex flex-wrap gap-2">
-                    {ENV_METRIC_OPTIONS.map((metric) => {
-                      const checked = envForm.metrics.includes(metric);
-                      return (
-                        <button
-                          key={metric}
-                          type="button"
-                          onClick={() => toggleEnvMetric(metric)}
-                          className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                            checked
-                              ? 'bg-emerald-700 text-white border-emerald-700'
-                              : 'bg-[#f6faf7] text-slate-600 border-[#d6e4db] hover:border-emerald-500'
-                          }`}
-                        >
-                          {metric}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">网络 IP 地址</label>
-                  <input
-                    type="text"
-                    value={envForm.ip}
-                    onChange={(e) => setEnvForm({ ...envForm, ip: e.target.value })}
-                    placeholder="192.168.10.25"
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">通信状态</label>
-                  <select
-                    value={envForm.status}
-                    onChange={(e) =>
-                      setEnvForm({
-                        ...envForm,
-                        status: e.target.value as 'online' | 'offline' | 'alert',
-                      })
-                    }
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  >
-                    <option value="online">正常在线</option>
-                    <option value="alert">浓度告警</option>
-                    <option value="offline">离线</option>
-                  </select>
-                </div>
+                {renderModelCoordField('env', envForm.modelX, envForm.modelY, envForm.modelZ)}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
@@ -2450,19 +2175,20 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
           onClick={() => setActiveModal(null)}
         >
           <div
-            className="bg-white rounded-2xl border border-[#d6e4db] shadow-2xl w-full max-w-2xl overflow-hidden"
+            className="bg-white rounded-2xl border border-[#d6e4db] shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white z-10">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  {isEditing ? '编辑视频摄像头信息' : '新增视频摄像头点位'}
+                  {isEditing ? '编辑视频摄像头信息' : '新增视频摄像头设备'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  配置摄像机安装区域、RTSP 视频流地址、镜头规格、AI 识别标签及大屏地图坐标
+                  维护设备编码、名称、IP、登录凭据、API 及流媒体地址、安装位置与三维模型坐标
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setActiveModal(null)}
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer"
               >
@@ -2473,19 +2199,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
             <form onSubmit={handleSubmitCamera} className="p-5 space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">点位 ID *</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={isEditing}
-                    value={camForm.id}
-                    onChange={(e) => setCamForm({ ...camForm, id: e.target.value })}
-                    placeholder="如 CAM-13"
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none disabled:opacity-60"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">设备编号 *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">设备编码 *</label>
                   <input
                     type="text"
                     required
@@ -2496,7 +2210,7 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">摄像头名称 *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">设备名称 *</label>
                   <input
                     type="text"
                     required
@@ -2507,144 +2221,95 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">安装区域</label>
-                  <select
-                    value={camForm.zone}
-                    onChange={(e) => setCamForm({ ...camForm, zone: e.target.value })}
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  >
-                    {houses.map((h) => (
-                      <option key={h.id} value={h.name}>
-                        {h.name}
-                      </option>
-                    ))}
-                    <option value="主走道通道识别区">主走道通道识别区</option>
-                    <option value="后山放牧外围区">后山放牧外围区</option>
-                    <option value="综合办公与饲料区">综合办公与饲料区</option>
-                    <option value="厂区大门安防区">厂区大门安防区</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">安装点位描述</label>
+                  <label className="block text-slate-700 font-semibold mb-1">IP 地址 *</label>
                   <input
                     type="text"
-                    value={camForm.locationDesc}
-                    onChange={(e) => setCamForm({ ...camForm, locationDesc: e.target.value })}
-                    placeholder="如 东侧屋梁 3.8m 高位"
-                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">镜头类型 / 分辨率与帧率</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={camForm.cameraType || '高清球机(PTZ)'}
-                      onChange={(e) =>
-                        setCamForm({
-                          ...camForm,
-                          cameraType: e.target.value as CameraPoint['cameraType'],
-                          ptzSupported: e.target.value === '高清球机(PTZ)',
-                        })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="高清球机(PTZ)">高清球机(PTZ)</option>
-                      <option value="固定枪机">固定枪机</option>
-                      <option value="双光热成像">双光热成像</option>
-                    </select>
-                    <select
-                      value={camForm.resolution}
-                      onChange={(e) => setCamForm({ ...camForm, resolution: e.target.value })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="2560×1440">2560×1440 (4MP)</option>
-                      <option value="3840×2160">3840×2160 (4K)</option>
-                      <option value="1920×1080">1920×1080 (2MP)</option>
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">摄像机 IP 地址</label>
-                  <input
-                    type="text"
+                    required
                     value={camForm.ip}
                     onChange={(e) => setCamForm({ ...camForm, ip: e.target.value })}
-                    placeholder="192.168.20.113"
+                    placeholder="如 192.168.20.113"
                     className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">AI 识别算法标签</label>
+                  <label className="block text-slate-700 font-semibold mb-1">安装位置 *</label>
                   <input
                     type="text"
-                    value={camForm.aiTag}
-                    onChange={(e) => setCamForm({ ...camForm, aiTag: e.target.value })}
-                    placeholder="如 鹿群采食/顶撞行为识别"
+                    required
+                    value={camForm.installLocation || ''}
+                    onChange={(e) => setCamForm({ ...camForm, installLocation: e.target.value })}
+                    placeholder="如 1号舍东侧屋梁 3.8m 高位"
                     className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">登录名 *</label>
+                  <input
+                    type="text"
+                    required
+                    value={camForm.username || ''}
+                    onChange={(e) => setCamForm({ ...camForm, username: e.target.value })}
+                    placeholder="如 admin"
+                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">登录密码 *</label>
+                  <input
+                    type="password"
+                    required
+                    value={camForm.password || ''}
+                    onChange={(e) => setCamForm({ ...camForm, password: e.target.value })}
+                    placeholder="请输入设备登录密码"
+                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-slate-700 font-semibold mb-1">RTSP 视频推流地址 *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">API 接口 *</label>
+                  <input
+                    type="text"
+                    required
+                    value={camForm.apiUrl || ''}
+                    onChange={(e) => setCamForm({ ...camForm, apiUrl: e.target.value })}
+                    placeholder="如 http://192.168.20.113/ISAPI/System/deviceInfo"
+                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-slate-700 font-semibold mb-1">输入流地址 *</label>
                   <input
                     type="text"
                     required
                     value={camForm.streamUrl}
                     onChange={(e) => setCamForm({ ...camForm, streamUrl: e.target.value })}
-                    placeholder="rtsp://192.168.20.113/live/cam_13.h265"
+                    placeholder="如 rtsp://192.168.20.113/live/cam_13.h265"
                     className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">大屏地图坐标 X% / Y%</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="number"
-                      min={5}
-                      max={95}
-                      value={camForm.x}
-                      onChange={(e) => setCamForm({ ...camForm, x: Number(e.target.value) })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                    <input
-                      type="number"
-                      min={5}
-                      max={95}
-                      value={camForm.y}
-                      onChange={(e) => setCamForm({ ...camForm, y: Number(e.target.value) })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-slate-700 font-semibold mb-1">输出流地址 *</label>
+                  <input
+                    type="text"
+                    required
+                    value={camForm.outputStreamUrl || ''}
+                    onChange={(e) => setCamForm({ ...camForm, outputStreamUrl: e.target.value })}
+                    placeholder="如 rtmp://192.168.20.10:1935/live/cam_13"
+                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                  />
                 </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">监控场景底图 / 运行状态</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={camForm.snapshotImage}
-                      onChange={(e) => setCamForm({ ...camForm, snapshotImage: e.target.value })}
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      {CAMERA_SCENE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={camForm.status}
-                      onChange={(e) =>
-                        setCamForm({
-                          ...camForm,
-                          status: e.target.value as 'online' | 'offline' | 'alert',
-                        })
-                      }
-                      className="bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-2 py-2 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
-                    >
-                      <option value="online">在线推流</option>
-                      <option value="alert">告警关注</option>
-                      <option value="offline">离线</option>
-                    </select>
-                  </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-slate-700 font-semibold mb-1">播放地址 *</label>
+                  <input
+                    type="text"
+                    required
+                    value={camForm.playUrl || ''}
+                    onChange={(e) => setCamForm({ ...camForm, playUrl: e.target.value })}
+                    placeholder="如 https://stream.tingchun.cn/hls/cam_13.m3u8"
+                    className="w-full bg-[#f6faf7] border border-[#d6e4db] rounded-lg px-3 py-2 font-mono text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                  />
                 </div>
+
+                {renderModelCoordField('video', camForm.modelX, camForm.modelY, camForm.modelZ)}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
@@ -2659,13 +2324,175 @@ export const IotDeviceManager: React.FC<IotDeviceManagerProps> = ({
                   type="submit"
                   className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
                 >
-                  {isEditing ? '保存摄像头配置' : '确认新增摄像头'}
+                  {isEditing ? '保存摄像头信息' : '确认新增摄像头'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* 关联宫格显示配置弹窗（对应驾驶舱大屏四宫格实时视频展示） */}
+      {quadModalCamera && (
+        <div
+          className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          onClick={() => setQuadModalCamera(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-[#d6e4db] shadow-2xl w-full max-w-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Grid2x2 className="w-4 h-4 text-emerald-700" />
+                  <span>关联宫格显示配置</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  将摄像头「<span className="font-semibold text-slate-800">{quadModalCamera.name}</span>」（
+                  <span className="font-mono text-indigo-700">{quadModalCamera.code}</span>）指派至驾驶舱大屏实时视频四宫格画面
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuadModalCamera(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              {/* 四宫格画面选择（点击任意画面格直接将当前摄像头绑定至该格） */}
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="font-semibold text-slate-800">选择要关联的大屏四宫格画面</span>
+                  <span className="text-[11px] text-slate-500">点击任意画面即可绑定并实时同步大屏</span>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  {([0, 1, 2, 3] as const).map((slotIdx) => {
+                    const currentCamId = quadConfig.cameraIds[slotIdx];
+                    const slotCam = cameras.find((c) => c.id === currentCamId);
+                    const isCurrentBound = currentCamId === quadModalCamera.id;
+                    return (
+                      <button
+                        key={slotIdx}
+                        type="button"
+                        onClick={() => handleQuadSlotChange(slotIdx, quadModalCamera.id)}
+                        className={`text-left rounded-xl border overflow-hidden transition-all cursor-pointer ${
+                          isCurrentBound
+                            ? 'border-emerald-500 ring-2 ring-emerald-200 bg-emerald-50/40'
+                            : 'border-slate-200 hover:border-emerald-400 bg-white'
+                        }`}
+                      >
+                        <div className="relative aspect-video bg-slate-900 overflow-hidden">
+                          {slotCam && (
+                            <img
+                              src={slotCam.snapshotImage}
+                              alt={slotCam.name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover opacity-90"
+                            />
+                          )}
+                          <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/80 text-white font-mono text-[10px] font-semibold">
+                            画面 {slotIdx + 1}
+                          </div>
+                          {isCurrentBound && (
+                            <div className="absolute top-2 right-2 px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold inline-flex items-center gap-1">
+                              <Check className="w-3 h-3" />
+                              当前设备已关联
+                            </div>
+                          )}
+                        </div>
+                        <div className="px-3 py-2 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900 truncate">
+                              {slotCam ? slotCam.name : '未配置'}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400 truncate">
+                              {slotCam ? slotCam.code : '-'}
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-semibold shrink-0 ${
+                              isCurrentBound ? 'text-emerald-700' : 'text-blue-600'
+                            }`}
+                          >
+                            {isCurrentBound ? '已选定' : '绑定到此格'}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 大屏停靠位置设置 */}
+              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-semibold text-slate-800">大屏四角显示位置</div>
+                  <div className="text-[11px] text-slate-500">设置四宫格实时视频在驾驶舱大屏的停靠角落</div>
+                </div>
+                <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg">
+                  {(
+                    [
+                      { key: 'top-left', label: '左上角' },
+                      { key: 'top-right', label: '右上角' },
+                      { key: 'bottom-left', label: '左下角' },
+                      { key: 'bottom-right', label: '右下角' },
+                    ] as const
+                  ).map((c) => (
+                    <button
+                      key={c.key}
+                      type="button"
+                      onClick={() => handleCornerSelect(c.key)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        quadConfig.corner === c.key
+                          ? 'bg-emerald-700 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setQuadModalCamera(null);
+                  onGoToCockpit();
+                }}
+                className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>前往大屏查看实时展示</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setQuadModalCamera(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 font-medium cursor-pointer"
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 统一三维模型地图坐标拾取弹窗（支持 4 类设备共用） */}
+      <ModelCoordinatePickerModal
+        open={coordPickerTarget !== null}
+        baseStations={baseStations}
+        cameras={cameras}
+        deviceLabel={activePickerLabel}
+        initialCoord={activePickerInitialCoord}
+        onCancel={() => setCoordPickerTarget(null)}
+        onConfirm={handleConfirmPickedCoord}
+      />
     </div>
   );
 };

@@ -5,21 +5,22 @@ import {
   Cpu,
   ShieldAlert,
   Smartphone,
-  Network,
   FileCode2,
   ChevronDown,
   ChevronRight,
   Search,
   Bell,
   HelpCircle,
-  CheckCircle2,
   FileSpreadsheet,
   Building2,
+  BookOpen,
   ArrowRightLeft,
   Tag,
   Sliders,
-  BellRing,
+  ClipboardList,
   LogOut,
+  Shield,
+  MapPin,
 } from 'lucide-react';
 import { TopNavKey } from '../common/TechHeader';
 import { CockpitUserInfo } from '../dashboard/CockpitDashboard';
@@ -64,7 +65,8 @@ export const SystemLayout: React.FC<SystemLayoutProps> = ({
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({
     basic: true,
     'iot-devices': true,
-    alarm: false,
+    fence: true,
+    alarm: true,
   });
 
   const [searchKeyword, setSearchKeyword] = useState('');
@@ -90,9 +92,10 @@ export const SystemLayout: React.FC<SystemLayoutProps> = ({
       icon: Database,
       topKey: 'basic',
       children: [
-        { key: 'basic-entry', name: '鹿只入库建档', icon: FileSpreadsheet, topKey: 'basic', subKey: 'basic-entry' },
-        { key: 'basic-house', name: '圈舍栏位维护', icon: Building2, topKey: 'basic', subKey: 'basic-house' },
-        { key: 'basic-transfer', name: '转舍调群记录', icon: ArrowRightLeft, topKey: 'basic', subKey: 'basic-transfer' },
+        { key: 'basic-entry', name: '鹿只建档', icon: FileSpreadsheet, topKey: 'basic', subKey: 'basic-entry' },
+        { key: 'basic-house', name: '鹿舍管理', icon: Building2, topKey: 'basic', subKey: 'basic-house' },
+        { key: 'basic-breed', name: '鹿种管理', icon: BookOpen, topKey: 'basic', subKey: 'basic-breed' },
+        { key: 'basic-transfer', name: '转舍记录', icon: ArrowRightLeft, topKey: 'basic', subKey: 'basic-transfer' },
       ],
     },
     {
@@ -106,28 +109,29 @@ export const SystemLayout: React.FC<SystemLayoutProps> = ({
       ],
     },
     {
+      key: 'fence',
+      name: '电子围栏',
+      icon: Shield,
+      topKey: 'fence',
+      children: [
+        { key: 'fence-definition', name: '围栏定义', icon: MapPin, topKey: 'fence', subKey: 'fence-definition' },
+      ],
+    },
+    {
       key: 'alarm',
-      name: '告警预警',
+      name: '告警管理',
       icon: ShieldAlert,
       topKey: 'alarm',
       children: [
-        { key: 'alarm-rules', name: '告警规则引擎', icon: Sliders, topKey: 'alarm', subKey: 'alarm-rules' },
-        { key: 'alarm-behavior', name: '异常行为识别', icon: ShieldAlert, topKey: 'alarm', subKey: 'alarm-behavior' },
-        { key: 'alarm-push', name: '告警推送中心', icon: BellRing, topKey: 'alarm', subKey: 'alarm-push' },
-        { key: 'alarm-feedback', name: '告警闭环反馈', icon: CheckCircle2, topKey: 'alarm', subKey: 'alarm-feedback' },
+        { key: 'alarm-rules', name: '告警策略', icon: Sliders, topKey: 'alarm', subKey: 'alarm-rules' },
+        { key: 'alarm-feedback', name: '告警日志', icon: ClipboardList, topKey: 'alarm', subKey: 'alarm-feedback' },
       ],
     },
     {
       key: 'mobile',
-      name: 'PDA与移动协同',
+      name: 'PDA 移动端',
       icon: Smartphone,
       topKey: 'mobile',
-    },
-    {
-      key: 'topology',
-      name: '系统拓扑',
-      icon: Network,
-      topKey: 'topology',
     },
     {
       key: 'specs',
@@ -185,7 +189,7 @@ export const SystemLayout: React.FC<SystemLayoutProps> = ({
             const ItemIcon = item.icon;
 
             if (!hasChildren) {
-              // 单项一级菜单 (如 驾驶舱、移动协同、系统拓扑、需求规格)
+              // 单项一级菜单 (如 驾驶舱、PDA 移动端、需求规格)
               const isActive = isParentActive;
 
               return (

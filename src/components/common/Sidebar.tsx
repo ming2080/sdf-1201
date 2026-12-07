@@ -5,7 +5,6 @@ import {
   Cpu,
   Bell,
   Smartphone,
-  GitFork,
   FileText,
   ChevronDown,
   ChevronRight,
@@ -38,7 +37,7 @@ export interface MenuItem {
 interface SidebarProps {
   currentNav: string;
   currentSubMenu: string;
-  onNavigate: (nav: 'cockpit' | 'management' | 'mobile' | 'topology' | 'specs', subMenu?: string) => void;
+  onNavigate: (nav: 'cockpit' | 'management' | 'mobile' | 'specs', subMenu?: string) => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
   pendingAlarmCount: number;
@@ -93,17 +92,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       key: 'alarms',
-      name: '智能告警系统',
+      name: '告警管理',
       icon: Bell,
       badge: pendingAlarmCount > 0 ? pendingAlarmCount : undefined,
       badgeColor: 'bg-rose-500 text-white',
       children: [
-        { key: 'alarm-rules', name: '告警规则配置', icon: Sliders },
-        { key: 'alarm-behavior', name: '异常行为识别', icon: ShieldAlert },
-        { key: 'alarm-push', name: '告警推送中心', icon: Bell },
+        { key: 'alarm-rules', name: '告警策略', icon: Sliders },
         {
           key: 'alarm-feedback',
-          name: '告警处理闭环',
+          name: '告警日志',
           icon: CheckCircle2,
           badge: pendingAlarmCount > 0 ? `${pendingAlarmCount}待办` : undefined,
         },
@@ -111,13 +108,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       key: 'mobile',
-      name: '移动协同终端',
+      name: 'PDA 移动端',
       icon: Smartphone,
-    },
-    {
-      key: 'topology',
-      name: '端边云系统拓扑',
-      icon: GitFork,
     },
     {
       key: 'specs',

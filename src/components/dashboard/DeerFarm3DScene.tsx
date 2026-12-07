@@ -29,6 +29,14 @@ export interface PerformanceReport {
   reason?: string;
 }
 
+export interface PickedModelCoordinate {
+  x: number;
+  y: number;
+  z: number;
+  mapX: number;
+  mapY: number;
+}
+
 interface DeerFarm3DSceneProps {
   baseStations: BaseStationZone[];
   cameras: CameraPoint[];
@@ -44,6 +52,9 @@ interface DeerFarm3DSceneProps {
   onPerformanceReport?: (report: PerformanceReport) => void;
   onProjectedUpdate: (positions: Record<string, ProjectedPin>) => void;
   onCanvasBackgroundClick: () => void;
+  pickCoordinateMode?: boolean;
+  pickedMarker?: { x: number; y: number; z: number } | null;
+  onPickCoordinate?: (coord: PickedModelCoordinate) => void;
 }
 
 /**
@@ -53,6 +64,58 @@ export function mapPercentToWorldXZ(xPct: number, yPct: number): [number, number
   const wx = (xPct - 50) * 1.16;
   const wz = (yPct - 46) * 0.98;
   return [wx, wz];
+}
+
+/**
+ * 将 Three.js 三维世界平面坐标逆映射至业务地图百分比坐标 (5-95)
+ */
+export function worldXZToMapPercent(wx: number, wz: number): [number, number] {
+  const xPct = Math.max(5, Math.min(95, Number((wx / 1.16 + 50).toFixed(1))));
+  const yPct = Math.max(5, Math.min(95, Number((wz / 0.98 + 46).toFixed(1))));
+  return [xPct, yPct];
+}
+
+/**
+ * 获取任意设备在三维模型上的世界坐标 (X, Y, Z)
+ */
+export function getEntityModelCoords(entity: {
+  x?: number;
+  y?: number;
+  mapX?: number;
+  mapY?: number;
+  modelX?: number;
+  modelY?: number;
+  modelZ?: number;
+}): { x: number; y: number; z: number } {
+  if (
+    typeof entity.modelX === 'number' &&
+    typeof entity.modelY === 'number' &&
+    typeof entity.modelZ === 'number'
+  ) {
+    return {
+      x: Number(entity.modelX.toFixed(1)),
+      y: Number(entity.modelY.toFixed(1)),
+      z: Number(entity.modelZ.toFixed(1)),
+    };
+  }
+  const pctX = entity.x ?? entity.mapX ?? 50;
+  const pctY = entity.y ?? entity.mapY ?? 46;
+  const [wx, wz] = mapPercentToWorldXZ(pctX, pctY);
+  const wy = getTerrainHeight(wx, wz);
+  return {
+    x: Number(wx.toFixed(1)),
+    y: Number(wy.toFixed(1)),
+    z: Number(wz.toFixed(1)),
+  };
+}
+
+/**
+ * 获取基站在三维模型上的世界坐标 (X, Y, Z)
+ */
+export function getBaseStationModelCoords(
+  bs: Pick<BaseStationZone, 'x' | 'y' | 'modelX' | 'modelY' | 'modelZ'>
+): { x: number; y: number; z: number } {
+  return getEntityModelCoords(bs);
 }
 
 /**
@@ -549,6 +612,9 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
   onPerformanceReport,
   onProjectedUpdate,
   onCanvasBackgroundClick,
+  pickCoordinateMode = false,
+  pickedMarker = null,
+  onPickCoordinate,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
@@ -568,6 +634,9 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     onPerformanceReport,
     onProjectedUpdate,
     onCanvasBackgroundClick,
+    pickCoordinateMode,
+    pickedMarker,
+    onPickCoordinate,
   });
   propsRef.current = {
     baseStations,
@@ -583,6 +652,9 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     onPerformanceReport,
     onProjectedUpdate,
     onCanvasBackgroundClick,
+    pickCoordinateMode,
+    pickedMarker,
+    onPickCoordinate,
   };
 
   // 运行时画质热切换句柄
@@ -771,9 +843,29 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     const onWheel = () => {
       stopAutoNavigation();
     };
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    const pickTargets: THREE.Object3D[] = [];
+
     const onPointerUp = (e: PointerEvent) => {
       const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
       if (dist < 5) {
+        if (propsRef.current.pickCoordinateMode && propsRef.current.onPickCoordinate) {
+          const rect = renderer.domElement.getBoundingClientRect();
+          pointerNdc.x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+          pointerNdc.y = -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+          raycaster.setFromCamera(pointerNdc, camera);
+          const hits = raycaster.intersectObjects(pickTargets, false);
+          if (hits.length > 0) {
+            const pt = hits[0].point;
+            const x = Number(pt.x.toFixed(1));
+            const y = Number(pt.y.toFixed(1));
+            const z = Number(pt.z.toFixed(1));
+            const [mapX, mapY] = worldXZToMapPercent(x, z);
+            propsRef.current.onPickCoordinate({ x, y, z, mapX, mapY });
+            return;
+          }
+        }
         propsRef.current.onCanvasBackgroundClick();
       }
     };
@@ -890,11 +982,13 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
     // 核心精细地形（164x164 高细节）+ 广域延展群山地形（640x640 低细分无缝承接外围）
     const coreTerrain = buildTerrainMesh(164, isLowSpecDevice ? 72 : 112);
     scene.add(coreTerrain);
+    pickTargets.push(coreTerrain);
 
     const outerTerrain = buildTerrainMesh(640, isLowSpecDevice ? 48 : 76);
     outerTerrain.position.y = -0.18;
     outerTerrain.receiveShadow = false;
     scene.add(outerTerrain);
+    pickTargets.push(outerTerrain);
 
     // 5.5 立体漂浮白云群（多组蓬松云团环绕高空，自然微风飘动）
     const cloudGroup = new THREE.Group();
@@ -1221,8 +1315,10 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
 
     const pulseRings: THREE.Mesh[] = [];
     propsRef.current.baseStations.forEach((bs) => {
-      const [bx, bz] = mapPercentToWorldXZ(bs.x, bs.y);
-      const by = getTerrainHeight(bx, bz);
+      const coords = getBaseStationModelCoords(bs);
+      const bx = coords.x;
+      const by = coords.y;
+      const bz = coords.z;
       const radius = bs.zoneType === 'mountain' ? 9.5 : 7.6;
       const colorHex = statusColorHex[bs.statusColor];
 
@@ -1293,8 +1389,10 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
 
     const deviceAnchors = new Map<string, THREE.Vector3>();
     propsRef.current.baseStations.forEach((bs) => {
-      const [bx, bz] = mapPercentToWorldXZ(bs.x, bs.y);
-      const by = getTerrainHeight(bx, bz);
+      const coords = getBaseStationModelCoords(bs);
+      const bx = coords.x;
+      const by = coords.y;
+      const bz = coords.z;
       const pole = new THREE.Mesh(poleGeo, poleMat);
       pole.position.set(bx, by + 1.8, bz);
       scene.add(pole);
@@ -1306,9 +1404,56 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
       deviceAnchors.set(`bs:${bs.id}`, new THREE.Vector3(bx, by + 3.9, bz));
     });
 
+    // 坐标拾取高亮标杆（供管理页点击地图选点时实时可视化展示）
+    const pickMarkerGroup = new THREE.Group();
+    const pickPoleGeo = track(new THREE.CylinderGeometry(0.16, 0.22, 5.2, 12));
+    const pickPoleMat = track(
+      new THREE.MeshStandardMaterial({
+        color: '#10b981',
+        emissive: '#059669',
+        emissiveIntensity: 0.65,
+        roughness: 0.25,
+      })
+    );
+    const pickPole = new THREE.Mesh(pickPoleGeo, pickPoleMat);
+    pickPole.position.y = 2.6;
+    pickMarkerGroup.add(pickPole);
+
+    const pickOrbGeo = track(new THREE.SphereGeometry(0.55, 16, 16));
+    const pickOrbMat = track(
+      new THREE.MeshStandardMaterial({
+        color: '#34d399',
+        emissive: '#10b981',
+        emissiveIntensity: 1.0,
+      })
+    );
+    const pickOrb = new THREE.Mesh(pickOrbGeo, pickOrbMat);
+    pickOrb.position.y = 5.4;
+    pickMarkerGroup.add(pickOrb);
+
+    const pickRingGeo = track(new THREE.RingGeometry(1.4, 2.0, 32));
+    pickRingGeo.rotateX(-Math.PI / 2);
+    const pickRingMat = track(
+      new THREE.MeshBasicMaterial({
+        color: '#10b981',
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    const pickRing = new THREE.Mesh(pickRingGeo, pickRingMat);
+    pickRing.position.y = 0.16;
+    pickMarkerGroup.add(pickRing);
+
+    pickMarkerGroup.visible = false;
+    scene.add(pickMarkerGroup);
+
     propsRef.current.cameras.forEach((cam) => {
-      const [cx, cz] = mapPercentToWorldXZ(cam.x, cam.y);
-      const cy = getTerrainHeight(cx, cz);
+      const coords = getEntityModelCoords(cam);
+      const cx = coords.x;
+      const cy = coords.y;
+      const cz = coords.z;
       const pole = new THREE.Mesh(poleGeo, poleMat);
       pole.position.set(cx, cy + 1.4, cz);
       pole.scale.set(0.75, 0.75, 0.75);
@@ -1600,6 +1745,17 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
         mat.opacity = 0.38 + Math.sin(simTime * 2.2 + i) * 0.18;
       }
 
+      // 坐标拾取标杆实时同步
+      if (cur.pickedMarker) {
+        pickMarkerGroup.visible = true;
+        pickMarkerGroup.position.set(cur.pickedMarker.x, cur.pickedMarker.y, cur.pickedMarker.z);
+        pickOrb.position.y = 5.4 + Math.sin(simTime * 3.2) * 0.35;
+        const ringScale = 1 + Math.sin(simTime * 3.0) * 0.25;
+        pickRing.scale.setScalar(ringScale);
+      } else {
+        pickMarkerGroup.visible = false;
+      }
+
       controls.update();
       renderer.render(scene, camera);
 
@@ -1640,7 +1796,12 @@ export const DeerFarm3DScene: React.FC<DeerFarm3DSceneProps> = ({
 
   return (
     <div className="relative w-full h-full">
-      <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+      <div
+        ref={containerRef}
+        className={`w-full h-full ${
+          pickCoordinateMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+        }`}
+      />
       {contextLost && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#16344d]/90 text-sky-100 text-sm">
           <span>三维渲染上下文正在恢复中，请稍候...</span>
