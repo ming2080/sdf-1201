@@ -15,13 +15,17 @@ import {
   DeerBreedRecord,
   ElectronicFenceRecord,
 } from '../types/deer';
+import camFeedHouse1Img from '../assets/images/cam_feed_house1_1796264020846.jpg';
+import camFeedHouse2Img from '../assets/images/cam_feed_house2_1796264021730.jpg';
+import camFeedPassageImg from '../assets/images/cam_feed_passage_1796264023262.jpg';
+import camFeedMountainImg from '../assets/images/cam_feed_mountain_1796264023944.jpg';
 
-// 已生成的高清真实监控场景底图路径
+// 已生成的高清真实监控场景底图资源（通过 Vite 静态资源导入确保线上打包路径正确）
 export const CAMERA_FEED_IMAGES = {
-  house1: '/src/assets/images/cam_feed_house1_1796264020846.jpg',
-  house2: '/src/assets/images/cam_feed_house2_1796264021730.jpg',
-  passage: '/src/assets/images/cam_feed_passage_1796264023262.jpg',
-  mountain: '/src/assets/images/cam_feed_mountain_1796264023944.jpg',
+  house1: camFeedHouse1Img,
+  house2: camFeedHouse2Img,
+  passage: camFeedPassageImg,
+  mountain: camFeedMountainImg,
 };
 
 // 鹿舍基础配置
